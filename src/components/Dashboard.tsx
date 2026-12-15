@@ -58,7 +58,8 @@ export function Dashboard() {
   const [recent, setRecent] = useState<RecentPatient[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [failed, setFailed] = useState(false);
+  // Parts of the dashboard that failed to load, with the database's message.
+  const [failures, setFailures] = useState<{ part: string; message: string }[]>([]);
 
   const load = useCallback(
     async (background = false) => {
@@ -77,43 +78,79 @@ export function Dashboard() {
           });
         };
         const { start, end } = monthRange(toLocalISOMonth());
-        const [inProgress, pending, completedThisMonth, waiting, doctors, studentRes, recentRes, lim] = await Promise.all([
-          count('patients', (q) => q.eq('status', 'in_progress')),
-          count('patients', (q) => q.eq('status', 'pending')),
-          count('patients', (q) =>
-            q.eq('status', 'completed').gte('end_date', startOfLocalDayISO(start)).lt('end_date', startOfLocalDayISO(nextDay(end)))
-          ),
-          count('waiting_list', (q) => q.eq('status', 'pending')),
-          count('doctors'),
-          fetchAll<StudentRow>((from, to) =>
-            scoped(
-              supabase
-                .from('students')
-                .select('id, name, registration_status, registration_end_date, patients_in_progress, patients_completed') as any
-            )
-              .order('id')
-              .range(from, to)
-          ),
-          scoped(supabase.from('patients').select('id, name, ticket_number, status, created_at, student:students(name), treatment:treatments(name)') as any)
-            .order('created_at', { ascending: false })
-            .limit(6),
-          fetchPatientLimits(),
-        ]);
-        if (studentRes.error) throw studentRes.error;
-        setStats({ inProgress, pending, completedThisMonth, waiting, doctors });
-        setStudents(studentRes.data);
-        setRecent((recentRes.data as RecentPatient[]) || []);
-        setLimits(lim);
-        setFailed(false);
+        // Each figure loads on its own, so one failing query doesn't blank the page.
+        const parts = {
+          inProgress: [tr('Patients in treatment', 'المرضى قيد العلاج'), count('patients', (q) => q.eq('status', 'in_progress'))],
+          pending: [tr('Pending patients', 'المرضى المعلقون'), count('patients', (q) => q.eq('status', 'pending'))],
+          completedThisMonth: [
+            tr('Completed this month', 'المكتملون هذا الشهر'),
+            count('patients', (q) =>
+              q.eq('status', 'completed').gte('end_date', startOfLocalDayISO(start)).lt('end_date', startOfLocalDayISO(nextDay(end)))
+            ),
+          ],
+          waiting: [tr('Waiting list', 'قائمة الانتظار'), count('waiting_list', (q) => q.eq('status', 'pending'))],
+          doctors: [tr('Doctors', 'الأطباء'), count('doctors')],
+          students: [
+            tr('Students', 'الطلاب'),
+            fetchAll<StudentRow>((from, to) =>
+              scoped(
+                supabase
+                  .from('students')
+                  .select('id, name, registration_status, registration_end_date, patients_in_progress, patients_completed') as any
+              )
+                .order('id')
+                .range(from, to)
+            ).then((r) => {
+              if (r.error) throw r.error;
+              return r.data;
+            }),
+          ],
+          recent: [
+            tr('Recent patients', 'أحدث المرضى'),
+            (scoped(supabase.from('patients').select('id, name, ticket_number, status, created_at, student:students(name), treatment:treatments(name)') as any)
+              .order('created_at', { ascending: false })
+              .limit(6) as PromiseLike<{ data: unknown; error: unknown }>).then((r) => {
+              if (r.error) throw r.error;
+              return (r.data as RecentPatient[]) || [];
+            }),
+          ],
+          limits: [tr('Patient limits', 'حدود المرضى'), fetchPatientLimits()],
+        } as const;
+        const keys = Object.keys(parts) as (keyof typeof parts)[];
+        const settled = await Promise.allSettled(keys.map((k) => parts[k][1]));
+        const value = <T,>(k: keyof typeof parts, fallback: T): T => {
+          const r = settled[keys.indexOf(k)];
+          return r.status === 'fulfilled' ? (r.value as T) : fallback;
+        };
+        const failedParts = keys
+          .map((k, i) => ({ k, r: settled[i] }))
+          .filter((x): x is { k: keyof typeof parts; r: PromiseRejectedResult } => x.r.status === 'rejected')
+          .map(({ k, r }) => {
+            const err = r.reason as { message?: string; code?: string; details?: string; hint?: string };
+            console.error(`Dashboard: "${k}" failed to load:`, err);
+            return { part: parts[k][0], message: [err?.message, err?.details, err?.hint, err?.code && `(${err.code})`].filter(Boolean).join(' ') || String(err) };
+          });
+
+        setStats({
+          inProgress: value('inProgress', 0),
+          pending: value('pending', 0),
+          completedThisMonth: value('completedThisMonth', 0),
+          waiting: value('waiting', 0),
+          doctors: value('doctors', 0),
+        });
+        setStudents(value('students', [] as StudentRow[]));
+        setRecent(value('recent', [] as RecentPatient[]));
+        setLimits(value('limits', { global: 2, perStudent: {} } as PatientLimits));
+        setFailures(failedParts);
       } catch (error) {
         console.error('Error fetching dashboard data:', error);
-        setFailed(true);
+        setFailures([{ part: tr('Dashboard', 'لوحة التحكم'), message: (error as { message?: string })?.message || String(error) }]);
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [organizationId]
+    [organizationId, tr]
   );
 
   useEffect(() => {
@@ -166,9 +203,19 @@ export function Dashboard() {
         }
       />
 
-      {failed && (
-        <div className="card flex items-center justify-between gap-4 border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
-          {tr('Some figures could not be loaded.', 'تعذر تحميل بعض الأرقام.')}
+      {failures.length > 0 && (
+        <div className="card flex items-start justify-between gap-4 border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+          <div className="min-w-0">
+            <p className="font-medium">{tr('Some figures could not be loaded:', 'تعذر تحميل بعض الأرقام:')}</p>
+            <ul className="mt-1 space-y-0.5">
+              {failures.map((f) => (
+                <li key={f.part} className="break-words">
+                  <span className="font-medium">{f.part}</span>
+                  <span className="opacity-80"> — {f.message}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
           <button className="btn btn-sm btn-danger-soft" onClick={() => load(true)}>
             {tr('Try again', 'إعادة المحاولة')}
           </button>
