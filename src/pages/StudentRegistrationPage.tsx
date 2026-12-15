@@ -1,12 +1,24 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
-  GraduationCap, User, Phone, CreditCard, MapPin, Building,
-  Calendar, CheckCircle2, AlertCircle, Sparkles, Clock, Layers,
-  ChevronDown, Send, ShieldCheck
+  GraduationCap,
+  User,
+  Phone,
+  CreditCard,
+  MapPin,
+  Building,
+  Calendar,
+  CheckCircle2,
+  AlertCircle,
+  Sparkles,
+  Clock,
+  Layers,
+  Send,
+  ShieldCheck
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import type { ClassYear, WorkingDays } from '../types';
+import { InvalidLinkScreen } from '../components/common/InvalidLinkScreen';
 import { verifyOrgToken } from '../utils/tokenUtils';
 import { cleanPhoneNumber, isValid11DigitPhone } from '../utils/phoneUtils';
 import { extractBirthDateFromNationalId, calculateAge } from '../utils/doctorUtils';
@@ -120,11 +132,16 @@ export function StudentRegistrationPage() {
     return classYears.find(cy => cy.id === predefinedClassYearId) || null;
   }, [classYears, predefinedClassYearId]);
 
+  // NO ORGANIZATION IN THE LINK
+  if (!isLinkExpired && !orgFromUrl) {
+    return <InvalidLinkScreen />;
+  }
+
   // LINK EXPIRED SCREEN
   if (isLinkExpired) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-rose-50 via-slate-50 to-gray-100 dark:from-gray-900 dark:via-gray-900 dark:to-gray-800 flex items-center justify-center p-4" dir="rtl">
-        <div className="max-w-lg w-full bg-white dark:bg-gray-800 rounded-3xl shadow-2xl border border-rose-200 dark:border-rose-900/40 p-8 text-center space-y-5 animate-fadeIn">
+        <div className="card max-w-lg w-full border-rose-200 dark:border-rose-900/40 p-8 text-center space-y-5 animate-fadeIn">
           <div className="w-20 h-20 bg-rose-100 dark:bg-rose-950/80 rounded-full flex items-center justify-center mx-auto text-rose-600 dark:text-rose-400 ring-8 ring-rose-50 dark:ring-rose-900/30">
             <Clock className="w-10 h-10 stroke-[2.5]" />
           </div>
@@ -157,7 +174,7 @@ export function StudentRegistrationPage() {
 
     return (
       <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-purple-50 to-pink-50 dark:from-gray-900 dark:via-gray-900 dark:to-gray-800 flex items-center justify-center p-4" dir="rtl">
-        <div className="max-w-lg w-full bg-white dark:bg-gray-800 rounded-3xl shadow-2xl border border-indigo-100 dark:border-gray-700 p-8 text-center space-y-6 animate-fadeIn">
+        <div className="card max-w-lg w-full border-indigo-100 p-8 text-center space-y-6 animate-fadeIn">
           <div className="w-20 h-20 bg-emerald-100 dark:bg-emerald-950/80 rounded-full flex items-center justify-center mx-auto text-emerald-600 dark:text-emerald-400 ring-8 ring-emerald-50 dark:ring-emerald-900/30">
             <CheckCircle2 className="w-12 h-12 stroke-[2.5]" />
           </div>
@@ -375,9 +392,9 @@ export function StudentRegistrationPage() {
       <div className="max-w-3xl mx-auto space-y-6">
         
         {/* Brand Header */}
-        <div className="bg-white dark:bg-gray-900 rounded-3xl shadow-sm border border-slate-200/80 dark:border-gray-800 p-5 sm:p-8 relative overflow-hidden">
-          <div className="absolute -top-12 -left-12 w-48 h-48 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
-          <div className="absolute -bottom-12 -right-12 w-48 h-48 bg-purple-500/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="card border-slate-200/80 dark:border-gray-800 p-5 sm:p-8 relative overflow-hidden">
+          <div className="absolute -top-12 -start-12 w-48 h-48 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
+          <div className="absolute -bottom-12 -end-12 w-48 h-48 bg-purple-500/10 rounded-full blur-3xl pointer-events-none" />
 
           <div className="relative flex flex-col sm:flex-row items-center sm:items-start gap-4 sm:gap-5 text-center sm:text-start">
             <div className="p-3.5 sm:p-4 bg-gradient-to-br from-indigo-600 to-purple-700 text-white rounded-2xl shadow-lg shadow-indigo-600/20 shrink-0">
@@ -413,7 +430,7 @@ export function StudentRegistrationPage() {
         </div>
 
         {/* Registration Form Card */}
-        <div className="bg-white dark:bg-gray-900 rounded-3xl shadow-sm border border-slate-200/80 dark:border-gray-800 p-5 sm:p-8">
+        <div className="card border-slate-200/80 dark:border-gray-800 p-5 sm:p-8">
           <form onSubmit={handleSubmit} className="space-y-5 sm:space-y-6">
             
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
@@ -424,14 +441,14 @@ export function StudentRegistrationPage() {
                   اسم الطالب بالكامل (رباعي على الأقل) <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
-                  <User className="absolute right-3.5 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
+                  <User className="absolute end-3.5 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
                   <input
                     type="text"
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="مثال: أحمد محمد محمود إبراهيم"
-                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                    className="input pe-10"
                   />
                 </div>
                 <p className="text-[10.5px] text-gray-500 mt-1">يجب أن يتكون الاسم من 4 مقاطع على الأقل لتسجيل السجل الأكاديمي.</p>
@@ -443,7 +460,7 @@ export function StudentRegistrationPage() {
                   رقم الموبايل / الواتساب (11 رقماً) <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
-                  <Phone className="absolute right-3.5 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
+                  <Phone className="absolute end-3.5 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
                   <input
                     type="tel"
                     required
@@ -451,7 +468,7 @@ export function StudentRegistrationPage() {
                     value={mobile}
                     onChange={(e) => setMobile(e.target.value)}
                     placeholder="01012345678"
-                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono"
+                    className="input px-10 font-mono"
                   />
                 </div>
                 <p className="text-[10.5px] text-gray-500 mt-1">يجب أن يتكون من 11 رقماً للتواصل وإرسال الحالات.</p>
@@ -463,14 +480,14 @@ export function StudentRegistrationPage() {
                   الرقم القومي <span className="text-xs font-normal text-gray-400">(اختياري - 14 رقماً)</span>
                 </label>
                 <div className="relative">
-                  <CreditCard className="absolute right-3.5 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
+                  <CreditCard className="absolute end-3.5 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
                   <input
                     type="text"
                     maxLength={14}
                     value={nationalId}
                     onChange={(e) => setNationalId(e.target.value)}
                     placeholder="29901011234567"
-                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all font-mono"
+                    className="input pe-10 font-mono"
                   />
                 </div>
                 <p className="text-[10.5px] text-gray-500 mt-1">عند كتابة 14 رقماً يتم استنتاج تاريخ الميلاد تلقائياً.</p>
@@ -482,12 +499,12 @@ export function StudentRegistrationPage() {
                   تاريخ الميلاد <span className="text-xs font-normal text-gray-400">{calculatedAge ? `(${calculatedAge} سنة)` : ''}</span>
                 </label>
                 <div className="relative">
-                  <Calendar className="absolute right-3.5 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
+                  <Calendar className="absolute end-3.5 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
                   <input
                     type="date"
                     value={birthDate}
                     onChange={(e) => setBirthDate(e.target.value)}
-                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                    className="input pe-10"
                   />
                 </div>
               </div>
@@ -533,7 +550,7 @@ export function StudentRegistrationPage() {
                       value={registrationEndDate}
                       min={registrationStartDate || undefined}
                       onChange={(e) => setRegistrationEndDate(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                      className="input text-xs h-8"
                     />
                   </div>
                 </div>
@@ -545,7 +562,7 @@ export function StudentRegistrationPage() {
                   المحافظة / المدينة <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
-                  <MapPin className="absolute right-3.5 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
+                  <MapPin className="absolute end-3.5 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
                   <select
                     required
                     value={cityChoice}
@@ -554,7 +571,7 @@ export function StudentRegistrationPage() {
                       setCityChoice(value);
                       setCity(value === OTHER_OPTION ? '' : value);
                     }}
-                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                    className="input pe-10"
                   >
                     <option value="" disabled>-- اختر المدينة / المحافظة --</option>
                     {citySuggestions.map((suggestion) => <option key={suggestion} value={suggestion}>{suggestion}</option>)}
@@ -568,7 +585,7 @@ export function StudentRegistrationPage() {
                     value={city}
                     onChange={(e) => setCity(e.target.value)}
                     placeholder="اكتب المدينة أو المحافظة"
-                    className="w-full mt-2 px-3.5 py-2.5 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                    className="input text-xs mt-2 h-8"
                   />
                 )}
               </div>
@@ -579,7 +596,7 @@ export function StudentRegistrationPage() {
                   الجامعة / الكلية <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
-                  <Building className="absolute right-3.5 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
+                  <Building className="absolute end-3.5 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
                   <select
                     required
                     value={universityChoice}
@@ -588,7 +605,7 @@ export function StudentRegistrationPage() {
                       setUniversityChoice(value);
                       setUniversity(value === OTHER_OPTION ? '' : value);
                     }}
-                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                    className="input pe-10"
                   >
                     <option value="" disabled>-- اختر الجامعة / الكلية --</option>
                     {universitySuggestions.map((suggestion) => <option key={suggestion} value={suggestion}>{suggestion}</option>)}
@@ -602,7 +619,7 @@ export function StudentRegistrationPage() {
                     value={university}
                     onChange={(e) => setUniversity(e.target.value)}
                     placeholder="اكتب اسم الجامعة أو الكلية"
-                    className="w-full mt-2 px-3.5 py-2.5 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                    className="input text-xs mt-2 h-8"
                   />
                 )}
               </div>
@@ -615,7 +632,7 @@ export function StudentRegistrationPage() {
                 <select
                   value={universityType}
                   onChange={(e) => setUniversityType(e.target.value as any)}
-                  className="w-full p-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
+                  className="input text-xs h-8"
                 >
                   <option value="حكومي">حكومي</option>
                   <option value="خاص">خاص</option>
@@ -636,7 +653,7 @@ export function StudentRegistrationPage() {
                 <select
                   value={classYearId}
                   disabled
-                  className="w-full p-2.5 rounded-xl border transition-all text-xs sm:text-sm outline-none bg-purple-50/50 dark:bg-purple-950/20 border-purple-300 dark:border-purple-800 text-purple-950 dark:text-purple-200 cursor-not-allowed font-bold"
+                  className="input text-xs h-8"
                 >
                   <option value="">-- اختر الفرقة الدراسية --</option>
                   {classYears.map((cy) => (
@@ -658,7 +675,7 @@ export function StudentRegistrationPage() {
                 <select
                   value={workingDaysId}
                   disabled
-                  className="w-full p-2.5 rounded-xl border border-gray-300 dark:border-gray-700 bg-gray-100 dark:bg-gray-800/60 text-gray-500 dark:text-gray-400 text-xs sm:text-sm cursor-not-allowed"
+                  className="input text-xs h-8"
                 >
                   <option value="">-- لم يتم التحديد بعد (اختياري - يمكن اختيارها لاحقاً) --</option>
                 </select>

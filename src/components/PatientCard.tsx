@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Edit, Trash2, Info, Plus, RotateCw, RotateCcw } from 'lucide-react';
+import { Edit, Trash2, Info, RotateCw, RotateCcw } from 'lucide-react';
 import type { Patient, Student, Treatment, ToothClass, ClassYear, WorkingDays } from '../types';
 import { useLanguage } from '../context/LanguageContext';
 
@@ -34,7 +34,7 @@ export function PatientCard({
   const { t, language } = useLanguage();
 
   return (
-    <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4 mb-3 mx-1 border border-gray-200 dark:border-gray-700">
+    <div className="card p-4 mb-3 mx-1">
       <div className="flex justify-between items-center mb-2">
         <div>
           <div className="space-y-2">
@@ -119,7 +119,7 @@ export function PatientCard({
         <span className={`inline-flex text-xs font-semibold rounded-full px-2 py-1 ${patient.status === 'completed' ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' : patient.status === 'in_progress' ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200' : 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200'}`}>
           {t(patient.status)}
         </span>
-        {hasNotes && <span className="ml-2 mr-2 text-yellow-500" title={language === 'ar' ? 'هذا المريض لديه ملاحظات' : 'This patient has notes'}>📝</span>}
+        {hasNotes && <span className="ms-2 me-2 text-yellow-500" title={language === 'ar' ? 'هذا المريض لديه ملاحظات' : 'This patient has notes'}>📝</span>}
       </div>
       <button className="mt-2 text-xs text-indigo-600 dark:text-indigo-300 underline" onClick={() => setShowMore(m => !m)}>
         {showMore ? t('showLess') : t('showMore')}

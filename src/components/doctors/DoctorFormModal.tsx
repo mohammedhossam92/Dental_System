@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, User, Phone, MapPin, Calendar, CreditCard, FileText, Loader2, CheckCircle2, Clock } from 'lucide-react';
+import { X, User, Phone, CreditCard, FileText, Loader2, CheckCircle2, Clock } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import type { Doctor } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
@@ -224,8 +224,8 @@ export function DoctorFormModal({ isOpen, onClose, onSuccess, doctor }: DoctorFo
   const lastUpdated = doctor ? getDoctorLastUpdated(doctor, language) : null;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-      <div className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92dvh] sm:max-h-[92vh] flex flex-col overflow-hidden border border-gray-100 dark:border-gray-700 animate-in fade-in zoom-in-95 duration-200">
+    <div className="modal-overlay">
+      <div className="card sm:rounded-2xl w-full max-w-2xl max-h-[92dvh] sm:max-h-[92vh] flex flex-col overflow-hidden border-gray-100 animate-in fade-in zoom-in-95">
         {/* Header */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-b border-gray-200 dark:border-gray-700 bg-gradient-to-r from-indigo-50 to-blue-50 dark:from-gray-800 dark:to-gray-800 shrink-0">
           <div className="flex items-center space-x-2.5 rtl:space-x-reverse min-w-0">
@@ -267,7 +267,7 @@ export function DoctorFormModal({ isOpen, onClose, onSuccess, doctor }: DoctorFo
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                 placeholder={language === 'ar' ? 'د. محمد أحمد علي' : 'Dr. John Doe'}
-                className="w-full px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
+                className="input text-xs h-8"
               />
             </div>
           </div>
@@ -275,11 +275,11 @@ export function DoctorFormModal({ isOpen, onClose, onSuccess, doctor }: DoctorFo
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
             {/* National ID */}
             <div>
-              <label className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+              <label className="label">
                 {t('nationalId')} <span className="text-[11px] text-gray-400 font-normal">({language === 'ar' ? 'معرف فريد' : 'Unique'})</span>
               </label>
               <div className="relative">
-                <CreditCard className="absolute right-3 rtl:right-3 rtl:left-auto left-auto top-2.5 sm:top-3 w-4 h-4 text-gray-400 pointer-events-none" />
+                <CreditCard className="absolute end-3 start-auto top-2.5 sm:top-3 w-4 h-4 text-gray-400 pointer-events-none" />
                 <input
                   type="text"
                   maxLength={14}
@@ -295,25 +295,25 @@ export function DoctorFormModal({ isOpen, onClose, onSuccess, doctor }: DoctorFo
                     }));
                   }}
                   placeholder="29001011234567"
-                  className="w-full pl-3.5 pr-9 rtl:pr-9 rtl:pl-3.5 py-2 sm:py-2.5 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all font-mono"
+                  className="input pe-9 font-mono"
                 />
               </div>
             </div>
 
             {/* Phone */}
             <div>
-              <label className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+              <label className="label">
                 {t('phone')}
               </label>
               <div className="relative">
-                <Phone className="absolute right-3 rtl:right-3 rtl:left-auto left-auto top-2.5 sm:top-3 w-4 h-4 text-gray-400 pointer-events-none" />
+                <Phone className="absolute end-3 start-auto top-2.5 sm:top-3 w-4 h-4 text-gray-400 pointer-events-none" />
                 <input
                   type="tel"
                   maxLength={11}
                   value={formData.phone}
                   onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                   placeholder="01012345678"
-                  className="w-full pl-3.5 pr-9 rtl:pr-9 rtl:pl-3.5 py-2 sm:py-2.5 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all font-mono"
+                  className="input px-9 font-mono"
                 />
               </div>
             </div>
@@ -361,17 +361,17 @@ export function DoctorFormModal({ isOpen, onClose, onSuccess, doctor }: DoctorFo
 
           {/* Notes */}
           <div>
-            <label className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+            <label className="label">
               {t('notes')}
             </label>
             <div className="relative">
-              <FileText className="absolute right-3 rtl:right-3 rtl:left-auto left-auto top-2.5 sm:top-3 w-4 h-4 text-gray-400 pointer-events-none" />
+              <FileText className="absolute end-3 start-auto top-2.5 sm:top-3 w-4 h-4 text-gray-400 pointer-events-none" />
               <textarea
                 rows={2}
                 value={formData.notes}
                 onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
                 placeholder={language === 'ar' ? 'ملاحظات إضافية عن الطبيب...' : 'Additional notes...'}
-                className="w-full pl-3.5 pr-9 rtl:pr-9 rtl:pl-3.5 py-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
+                className="input pe-9"
               />
             </div>
           </div>
@@ -415,7 +415,7 @@ export function DoctorFormModal({ isOpen, onClose, onSuccess, doctor }: DoctorFo
             <button
               type="submit"
               disabled={loading}
-              className="px-5 sm:px-6 py-2 sm:py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold flex items-center space-x-1.5 sm:space-x-2 rtl:space-x-reverse shadow-lg shadow-indigo-600/30 transition-all disabled:opacity-50"
+              className="btn btn-primary btn-sm flex"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>{doctor ? t('saveChanges') : t('save')}</span>

@@ -1,7 +1,16 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
-  X, Download, Copy, Printer, FileSpreadsheet, FileText, Image as ImageIcon,
-  Check, RefreshCw, Eye, Sparkles, ShieldCheck, Share2
+  X,
+  Download,
+  Copy,
+  Printer,
+  FileSpreadsheet,
+  FileText,
+  Image as ImageIcon,
+  Check,
+  RefreshCw,
+  Sparkles,
+  Share2
 } from 'lucide-react';
 import type { DoctorWithDetails } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
@@ -75,7 +84,7 @@ export function DoctorExportModal({ isOpen, onClose, doctor }: DoctorExportModal
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-black/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-      <div className="bg-white dark:bg-gray-850 dark:bg-gray-800 rounded-xl sm:rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92dvh] sm:max-h-[94vh] flex flex-col overflow-hidden border border-gray-200 dark:border-gray-700 animate-in fade-in zoom-in-95 duration-200">
+      <div className="card sm:rounded-2xl w-full max-w-4xl max-h-[92dvh] sm:max-h-[94vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95">
         
         {/* Modal Header */}
         <div className="px-3.5 sm:px-6 py-3 sm:py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gradient-to-r from-indigo-50/50 to-slate-50/50 dark:from-gray-900/60 dark:to-gray-800/60 gap-2">
@@ -152,7 +161,7 @@ export function DoctorExportModal({ isOpen, onClose, doctor }: DoctorExportModal
           {activeTab === 'card' && (
             <div className="space-y-4 sm:space-y-5">
               {/* Quick Actions Bar */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 bg-white dark:bg-gray-800 p-2.5 sm:p-3.5 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm">
+              <div className="card flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 p-2.5 sm:p-3.5">
                 <div className="flex items-center space-x-1.5 rtl:space-x-reverse text-[11px] sm:text-xs text-gray-500 dark:text-gray-400 font-medium">
                   <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500 shrink-0" />
                   <span className="truncate">{isAr ? 'بطاقة عالية الدقة Retina 2x جاهزة للمشاركة' : 'High-DPI 2x Retina card ready for sharing'}</span>
@@ -161,7 +170,7 @@ export function DoctorExportModal({ isOpen, onClose, doctor }: DoctorExportModal
                 <div className="flex items-center space-x-1.5 rtl:space-x-reverse flex-wrap gap-1.5 sm:gap-2 justify-end">
                   <button
                     onClick={() => exportDoctorAsImage(doctor, language)}
-                    className="flex-1 sm:flex-initial px-3 sm:px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-md shadow-indigo-600/20 transition-all active:scale-95"
+                    className="btn btn-primary btn-sm flex-1 flex justify-center"
                   >
                     <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     <span>{isAr ? 'تحميل PNG' : 'Download PNG'}</span>
@@ -169,7 +178,7 @@ export function DoctorExportModal({ isOpen, onClose, doctor }: DoctorExportModal
 
                   <button
                     onClick={handleCopyImage}
-                    className="px-2.5 sm:px-3.5 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-xl text-xs font-semibold flex items-center gap-1 sm:gap-1.5 transition-all"
+                    className="btn btn-secondary btn-sm flex"
                     title={isAr ? 'نسخ الصورة للحافظة' : 'Copy Image to Clipboard'}
                   >
                     {copiedImage ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
@@ -178,7 +187,7 @@ export function DoctorExportModal({ isOpen, onClose, doctor }: DoctorExportModal
 
                   <button
                     onClick={() => printDoctorCard(doctor, language)}
-                    className="px-2.5 sm:px-3.5 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-xl text-xs font-semibold flex items-center gap-1 sm:gap-1.5 transition-all"
+                    className="btn btn-secondary btn-sm flex"
                     title={isAr ? 'طباعة البطاقة' : 'Print Card'}
                   >
                     <Printer className="w-3.5 h-3.5" />
@@ -214,7 +223,7 @@ export function DoctorExportModal({ isOpen, onClose, doctor }: DoctorExportModal
           {/* TAB 2: EXCEL DOSSIER */}
           {activeTab === 'excel' && (
             <div className="space-y-4 sm:space-y-6">
-              <div className="bg-white dark:bg-gray-800 p-4 sm:p-6 rounded-xl sm:rounded-2xl border border-gray-200 dark:border-gray-700 shadow-sm space-y-3 sm:space-y-4">
+              <div className="card p-4 sm:p-6 sm:rounded-2xl space-y-3 sm:space-y-4">
                 <div className="flex items-start space-x-3 sm:space-x-4 rtl:space-x-reverse">
                   <div className="p-2.5 sm:p-3.5 bg-emerald-50 dark:bg-emerald-950/50 rounded-xl sm:rounded-2xl text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 shrink-0">
                     <FileSpreadsheet className="w-6 h-6 sm:w-8 sm:h-8" />
@@ -256,7 +265,7 @@ export function DoctorExportModal({ isOpen, onClose, doctor }: DoctorExportModal
                 <div className="pt-3 sm:pt-4 flex justify-end">
                   <button
                     onClick={() => exportDoctorAsExcel(doctor, language)}
-                    className="w-full sm:w-auto px-5 sm:px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 transition-all active:scale-95"
+                    className="btn btn-success btn-sm w-full sm:w-auto flex justify-center"
                   >
                     <Download className="w-4 h-4" />
                     <span>{isAr ? 'تحميل ملف Excel (.xlsx)' : 'Download Excel (.xlsx)'}</span>
@@ -269,7 +278,7 @@ export function DoctorExportModal({ isOpen, onClose, doctor }: DoctorExportModal
           {/* TAB 3: TEXT DOSSIER */}
           {activeTab === 'text' && (
             <div className="space-y-4 sm:space-y-5">
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 bg-white dark:bg-gray-800 p-2.5 sm:p-3.5 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm">
+              <div className="card flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 p-2.5 sm:p-3.5">
                 <span className="text-[11px] sm:text-xs text-gray-500 dark:text-gray-400">
                   {isAr ? 'تقرير نصي شامل بصيغة UTF-8 متوافق مع كافة برامج النصوص' : 'Comprehensive UTF-8 plain text report for text editors & notes'}
                 </span>
@@ -277,7 +286,7 @@ export function DoctorExportModal({ isOpen, onClose, doctor }: DoctorExportModal
                 <div className="flex items-center space-x-1.5 sm:space-x-2 rtl:space-x-reverse justify-end">
                   <button
                     onClick={handleCopyText}
-                    className="px-3 sm:px-3.5 py-1.5 sm:py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all"
+                    className="btn btn-secondary btn-sm flex"
                   >
                     {copiedText ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{copiedText ? (isAr ? 'تم النسخ!' : 'Copied!') : (isAr ? 'نسخ النص' : 'Copy Text')}</span>
@@ -285,7 +294,7 @@ export function DoctorExportModal({ isOpen, onClose, doctor }: DoctorExportModal
 
                   <button
                     onClick={() => exportDoctorAsText(doctor, language)}
-                    className="px-3.5 sm:px-4 py-1.5 sm:py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md shadow-blue-600/20 transition-all active:scale-95"
+                    className="btn btn-primary btn-sm flex"
                   >
                     <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     <span>{isAr ? 'تحميل .txt' : 'Download .txt'}</span>
@@ -313,7 +322,7 @@ export function DoctorExportModal({ isOpen, onClose, doctor }: DoctorExportModal
 
           <button
             onClick={onClose}
-            className="px-3.5 sm:px-4 py-1.5 bg-gray-200 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-xl font-semibold transition-colors"
+            className="btn btn-secondary btn-sm"
           >
             {t('cancel')}
           </button>

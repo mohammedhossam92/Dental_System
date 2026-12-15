@@ -205,9 +205,11 @@ export function getDoctorAge(doc: { birth_date?: string | null; national_id?: st
  */
 export function formatCertificateDate(
   dateString: string | null | undefined,
-  mode: 'year' | 'month' | 'full' | string = 'month',
+  mode: 'year' | 'month' | 'full' | string | null = 'month',
   language: string = 'ar'
 ): string {
+  // A null mode (older rows) means the default, month precision.
+  mode = mode || 'month';
   if (!dateString) return '';
   const clean = String(dateString).trim();
   if (!clean || clean.toLowerCase() === 'null' || clean.toLowerCase() === 'undefined' || clean === '---' || clean === 'N/A') return '';

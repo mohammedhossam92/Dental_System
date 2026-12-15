@@ -4,9 +4,13 @@ import type { WorkingDays, ToothClass, Treatment, ClassYear, Student, University
 import { Trash2, Plus, X, Users, Settings, Edit3, RotateCcw, Building, Award } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
+import { PageHeader } from '../components/ui';
+import Swal from '../lib/swal';
+import { fetchAll } from '../lib/fetchAll';
+import { DEFAULT_PATIENT_LIMIT, syncStudentWorkload } from '../utils/studentUtils';
 
 export function SettingsPage() {
-  const { t, language } = useLanguage();
+  const { t, tr, language } = useLanguage();
   const { organizationId } = useAuth();
   const [workingDays, setWorkingDays] = useState<WorkingDays[]>([]);
   const [toothClasses, setToothClasses] = useState<ToothClass[]>([]);
@@ -15,7 +19,7 @@ export function SettingsPage() {
   const [universities, setUniversities] = useState<University[]>([]);
   const [certificateTypes, setCertificateTypes] = useState<CertificateType[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
-  const [globalLimit, setGlobalLimit] = useState<number>(1);
+  const [globalLimit, setGlobalLimit] = useState<number>(DEFAULT_PATIENT_LIMIT);
   const [studentLimits, setStudentLimits] = useState<{[key: string]: number}>({});
   const [error, setError] = useState('');
 
@@ -38,7 +42,7 @@ export function SettingsPage() {
   const [newClassYear, setNewClassYear] = useState({ startYear: '', endYear: '' });
   const [newUniversity, setNewUniversity] = useState({ name: '', country: 'مصر' });
   const [newCertType, setNewCertType] = useState('');
-  const [newGlobalLimit, setNewGlobalLimit] = useState<number>(1);
+  const [newGlobalLimit, setNewGlobalLimit] = useState<number>(DEFAULT_PATIENT_LIMIT);
   const [newStudentLimit, setNewStudentLimit] = useState<number>(1);
 
   // Add these new states near the top of the component with other state declarations
@@ -62,8 +66,9 @@ export function SettingsPage() {
   useEffect(() => {
     fetchSettings();
     fetchStudents();
-    fetchLimits(); // This fetches the limit on initial mount
-  }, []);
+    fetchLimits();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [organizationId]);
 
   async function fetchSettings() {
     try {
@@ -75,10 +80,12 @@ export function SettingsPage() {
         universitiesResult,
         certTypesResult
       ] = await Promise.all([
-        supabase.from('working_days').select('*'),
-        supabase.from('tooth_classes').select('*'),
-        supabase.from('treatments').select('*'),
-        supabase.from('class_years').select('*').eq('organization_id', organizationId),
+        supabase.from('working_days').select('*').order('name'),
+        supabase.from('tooth_classes').select('*').order('name'),
+        supabase.from('treatments').select('*').order('name'),
+        organizationId
+          ? supabase.from('class_years').select('*').eq('organization_id', organizationId).order('year_range', { ascending: false })
+          : supabase.from('class_years').select('*').order('year_range', { ascending: false }),
         supabase.from('universities').select('*').order('name'),
         supabase.from('certificate_types').select('*').order('name')
       ]);
@@ -103,13 +110,14 @@ export function SettingsPage() {
 
   async function fetchStudents() {
     try {
-      const { data, error } = await supabase
-        .from('students')
-        .select('*')
-        .order('name');
+      const { data, error } = await fetchAll<Student>((from, to) => {
+        let q = supabase.from('students').select('*');
+        if (organizationId) q = q.eq('organization_id', organizationId);
+        return q.order('name').range(from, to);
+      });
 
       if (error) throw error;
-      setStudents(data || []);
+      setStudents(data);
     } catch (error) {
       console.error('Error fetching students:', error);
     }
@@ -117,48 +125,35 @@ export function SettingsPage() {
 
   async function fetchLimits() {
     try {
-      // Always try to fetch the single settings row
+      // There should be one settings row; read the first one rather than failing when there are several.
       const { data: globalData, error: globalError } = await supabase
         .from('organization_settings')
         .select('global_patient_limit')
-        .single();
+        .limit(1)
+        .maybeSingle();
+      if (globalError) throw globalError;
 
-      // If there's no row (PGRST116), create a default one and fetch its data
-      if (globalError && globalError.code === 'PGRST116') {
-        const defaultLimit = 10;
+      let limit = Number(globalData?.global_patient_limit) || DEFAULT_PATIENT_LIMIT;
+      if (!globalData) {
         const { data: newData, error: insertError } = await supabase
           .from('organization_settings')
-          .insert([{ global_patient_limit: defaultLimit }])
+          .insert([{ global_patient_limit: DEFAULT_PATIENT_LIMIT }])
           .select('global_patient_limit')
           .single();
-
         if (insertError) throw insertError;
-
-        // Use the data from the newly inserted row
-        const limit = newData?.global_patient_limit ?? 10;
-        setGlobalLimit(limit);
-        setNewGlobalLimit(limit);
-
-      } else if (globalError) {
-        // If there's any other error during the initial fetch, throw it
-        throw globalError;
-      } else {
-        // If the initial fetch was successful, use the fetched limit
-        // Use nullish coalescing ?? to fall back to 10 if the field is null/undefined
-        const limit = globalData?.global_patient_limit ?? 10;
-        setGlobalLimit(limit);
-        setNewGlobalLimit(limit);
+        limit = Number(newData?.global_patient_limit) || DEFAULT_PATIENT_LIMIT;
       }
+      setGlobalLimit(limit);
+      setNewGlobalLimit(limit);
 
-      // Fetch individual student limits
       const { data: limitsData, error: limitsError } = await supabase
         .from('student_limits')
         .select('student_id, max_patients');
 
       if (!limitsError && limitsData) {
         const limits: {[key: string]: number} = {};
-        limitsData.forEach(limit => {
-          limits[limit.student_id] = limit.max_patients;
+        limitsData.forEach(row => {
+          limits[row.student_id] = row.max_patients;
         });
         setStudentLimits(limits);
       }
@@ -168,41 +163,41 @@ export function SettingsPage() {
     }
   }
 
+  /** Recount every registered student's availability after a limit changes. */
+  async function resyncAvailability() {
+    const ids = students.filter((s) => s.registration_status === 'registered').map((s) => s.id);
+    if (ids.length) await syncStudentWorkload(ids);
+  }
+
   async function handleUpdateGlobalLimit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
+    if (!Number.isFinite(newGlobalLimit) || newGlobalLimit < 1) {
+      setError(tr('The limit must be at least 1', 'يجب أن يكون الحد 1 على الأقل'));
+      return;
+    }
 
     try {
-      // First, check if we have any existing settings
-      const { data: existingSettings, error: fetchError } = await supabase
+      const { data: existing, error: fetchError } = await supabase
         .from('organization_settings')
         .select('id')
+        .limit(1)
         .maybeSingle();
+      if (fetchError) throw fetchError;
 
-      if (fetchError && fetchError.code !== 'PGRST116') { // Ignore "no rows" error
-        throw fetchError;
-      }
-
-      // Update or insert the settings
-      const { data: updatedSettings, error } = await supabase
-        .from('organization_settings')
-        .upsert({
-          ...(existingSettings?.id && { id: existingSettings.id }), // Include ID if it exists
-          global_patient_limit: newGlobalLimit,
-          updated_at: new Date().toISOString()
-        })
-        .select('global_patient_limit')
-        .single();
-
+      const values = { global_patient_limit: newGlobalLimit, updated_at: new Date().toISOString() };
+      const { data: updatedSettings, error } = existing?.id
+        ? await supabase.from('organization_settings').update(values).eq('id', existing.id).select('global_patient_limit').single()
+        : await supabase.from('organization_settings').insert([values]).select('global_patient_limit').single();
       if (error) throw error;
 
-      // Update the state with the new value from the database
       if (updatedSettings) {
         setGlobalLimit(updatedSettings.global_patient_limit);
         setNewGlobalLimit(updatedSettings.global_patient_limit);
       }
-
       setIsGlobalLimitModalOpen(false);
+      await resyncAvailability();
+      Swal.fire({ icon: 'success', title: tr('Saved', 'تم الحفظ') });
     } catch (error) {
       console.error('Error updating global limit:', error);
       setError('Failed to update global limit');
@@ -214,15 +209,24 @@ export function SettingsPage() {
     setError('');
 
     if (!selectedStudent) return;
+    if (!Number.isFinite(newStudentLimit) || newStudentLimit < 1) {
+      setError(tr('The limit must be at least 1', 'يجب أن يكون الحد 1 على الأقل'));
+      return;
+    }
 
     try {
-      const { error } = await supabase
+      // Update the student's row if there is one, otherwise add it. This does not
+      // depend on a unique key on student_id, which upsert would need.
+      const { data: existing, error: findError } = await supabase
         .from('student_limits')
-        .upsert({
-          student_id: selectedStudent.id,
-          max_patients: newStudentLimit
-        });
+        .select('student_id')
+        .eq('student_id', selectedStudent.id)
+        .limit(1);
+      if (findError) throw findError;
 
+      const { error } = existing && existing.length
+        ? await supabase.from('student_limits').update({ max_patients: newStudentLimit }).eq('student_id', selectedStudent.id)
+        : await supabase.from('student_limits').insert({ student_id: selectedStudent.id, max_patients: newStudentLimit });
       if (error) throw error;
 
       setStudentLimits(prev => ({
@@ -230,6 +234,7 @@ export function SettingsPage() {
         [selectedStudent.id]: newStudentLimit
       }));
       setIsStudentLimitModalOpen(false);
+      await syncStudentWorkload([selectedStudent.id]);
       setSelectedStudent(null);
     } catch (error) {
       console.error('Error updating student limit:', error);
@@ -251,6 +256,7 @@ export function SettingsPage() {
         delete updated[studentId];
         return updated;
       });
+      await syncStudentWorkload([studentId]);
     } catch (error) {
       console.error('Error removing student limit:', error);
       setError('Failed to remove student limit');
@@ -427,70 +433,66 @@ export function SettingsPage() {
     }
   }
 
-  async function handleDeleteTreatment(id: string) {
-    try {
-      const { error } = await supabase
-        .from('treatments')
-        .delete()
-        .eq('id', id);
-
-      if (error) throw error;
-      fetchSettings();
-    } catch (error) {
-      console.error('Error deleting treatment:', error);
-      setError('Failed to delete treatment');
+  /** Ask first, then delete. Explains the failure when the item is still in use. */
+  async function confirmDelete(table: string, id: string, name: string, onDone: () => void | Promise<void>) {
+    const result = await Swal.fire({
+      icon: 'warning',
+      title: tr(`Delete "${name}"?`, `حذف "${name}"؟`),
+      text: tr('This cannot be undone.', 'لا يمكن التراجع عن هذا الإجراء.'),
+      showCancelButton: true,
+      confirmButtonText: tr('Delete', 'حذف'),
+      cancelButtonText: tr('Cancel', 'إلغاء'),
+    });
+    if (!result.isConfirmed) return;
+    setError('');
+    const { error } = await supabase.from(table).delete().eq('id', id);
+    if (error) {
+      console.error(`Error deleting from ${table}:`, error);
+      const inUse = error.code === '23503';
+      Swal.fire({
+        icon: 'error',
+        title: tr('Could not delete', 'تعذر الحذف'),
+        text: inUse
+          ? tr(`"${name}" is still used by patients, students or doctors. Change those records first.`, `"${name}" مستخدم في سجلات مرضى أو طلاب أو أطباء. عدّل هذه السجلات أولاً.`)
+          : error.message,
+      });
+      return;
     }
+    await onDone();
+  }
+
+  const findName = (list: { id: string; name?: string; year_range?: string }[], id: string) => {
+    const item = list.find((x) => x.id === id);
+    return item?.name || item?.year_range || '';
+  };
+
+  async function handleDeleteTreatment(id: string) {
+    await confirmDelete('treatments', id, findName(treatments, id), fetchSettings);
   }
 
   async function handleDeleteToothClass(id: string) {
-    try {
-      const { error } = await supabase
-        .from('tooth_classes')
-        .delete()
-        .eq('id', id);
-
-      if (error) throw error;
-      fetchSettings();
-    } catch (error) {
-      console.error('Error deleting tooth class:', error);
-      setError('Failed to delete tooth class');
-    }
+    await confirmDelete('tooth_classes', id, findName(toothClasses, id), fetchSettings);
   }
 
   async function handleDeleteWorkingDays(id: string) {
-    try {
-      const { error } = await supabase
-        .from('working_days')
-        .delete()
-        .eq('id', id);
-
-      if (error) throw error;
-      fetchSettings();
-    } catch (error) {
-      console.error('Error deleting working days:', error);
-      setError('Failed to delete working days group');
-    }
+    await confirmDelete('working_days', id, findName(workingDays, id), fetchSettings);
   }
 
   async function handleDeleteClassYear(id: string) {
-    try {
-      const { error } = await supabase
-        .from('class_years')
-        .delete()
-        .eq('id', id);
-
-      if (error) throw error;
-      fetchSettings();
-    } catch (error) {
-      console.error('Error deleting class year:', error);
-      setError('Failed to delete class year');
-    }
+    await confirmDelete('class_years', id, findName(classYears as any, id), fetchSettings);
   }
 
   const handleResetAllCustomLimits = async () => {
-    if (!window.confirm('Are you sure you want to reset all custom student limits to the global limit? This action cannot be undone.')) {
-      return;
-    }
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: tr('Reset all custom limits?', 'إعادة ضبط كل الحدود المخصصة؟'),
+      text: tr('Every student will use the global limit again.', 'سيعود جميع الطلاب لاستخدام الحد العام.'),
+      showCancelButton: true,
+      confirmButtonText: tr('Reset', 'إعادة ضبط'),
+      cancelButtonText: tr('Cancel', 'إلغاء'),
+      confirmButtonColor: '#dc2626',
+    });
+    if (!confirm.isConfirmed) return;
 
     try {
       setError('');
@@ -503,11 +505,9 @@ export function SettingsPage() {
 
       if (error) throw error;
 
-      // Refresh the limits
       await fetchLimits();
-
-      // Show success message
-      alert('All custom student limits have been reset to the global limit.');
+      await resyncAvailability();
+      Swal.fire({ icon: 'success', title: tr('Custom limits reset', 'تمت إعادة ضبط الحدود') });
     } catch (error) {
       console.error('Error resetting student limits:', error);
       setError('Failed to reset student limits');
@@ -522,29 +522,34 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="container mx-auto px-4 sm:px-6 py-6 space-y-8">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white mb-4 sm:mb-0">{t('settings')}</h1>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        title={t('settings')}
+        description={tr('Patient limits and the lists used across the clinic', 'حدود المرضى والقوائم المستخدمة في النظام')}
+      />
 
       {error && (
-        <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative" role="alert">
-          <span className="block sm:inline">{error}</span>
+        <div className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300" role="alert">
+          <span>{error}</span>
+          <button onClick={() => setError('')} className="shrink-0 opacity-70 hover:opacity-100" aria-label={t('Close')}><X className="h-4 w-4" /></button>
         </div>
       )}
 
       {/* Patient Limits Section */}
-      <div className="bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-gray-800 dark:to-gray-700 p-6 rounded-xl shadow-lg border border-blue-200 dark:border-gray-600">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="p-2 bg-blue-600 rounded-lg">
-            <Users className="h-6 w-6 text-white" />
+      <div className="card p-4 sm:p-6">
+        <div className="mb-5 flex items-center gap-3">
+          <div className="grid h-9 w-9 place-items-center rounded-lg bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-300">
+            <Users className="h-5 w-5" />
           </div>
-          <h2 className="text-2xl font-bold text-gray-900 dark:text-white">Patient Limits Management</h2>
+          <div>
+            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">{tr('Patient limits', 'حدود المرضى')}</h2>
+            <p className="text-sm text-gray-500 dark:text-gray-400">{tr('How many patients a student can treat at the same time', 'عدد المرضى الذين يمكن للطالب علاجهم في نفس الوقت')}</p>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Global Limit Card */}
-          <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-md border border-gray-200 dark:border-gray-600">
+          <div className="rounded-xl border border-gray-200 p-4 dark:border-gray-700 sm:p-5">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-3">
                 <Settings className="h-5 w-5 text-blue-600" />
@@ -555,7 +560,7 @@ export function SettingsPage() {
                   setNewGlobalLimit(globalLimit);
                   setIsGlobalLimitModalOpen(true);
                 }}
-                className="flex items-center gap-2 px-3 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors duration-200"
+                className="btn btn-primary flex"
               >
                 <Edit3 className="h-4 w-4" />
                 Edit
@@ -566,13 +571,13 @@ export function SettingsPage() {
                 {globalLimit}
               </div>
               <p className="text-sm text-gray-600 dark:text-gray-400">
-                Maximum patients per doctor (default)
+                {tr('Patients in treatment per student (default)', 'مرضى قيد العلاج لكل طالب (افتراضي)')}
               </p>
             </div>
           </div>
 
           {/* Individual Limits Card */}
-          <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-md border border-gray-200 dark:border-gray-600">
+          <div className="rounded-xl border border-gray-200 p-4 dark:border-gray-700 sm:p-5">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Individual Limits</h3>
               <span className="px-3 py-1 bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200 rounded-full text-sm font-medium">
@@ -617,7 +622,7 @@ export function SettingsPage() {
             <h4 className="text-lg font-semibold text-gray-900 dark:text-white">Set Individual Limits</h4>
             <div className="relative w-full sm:w-64">
               <select
-                className="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                className="input"
                 value={selectedClassYear}
                 onChange={(e) => setSelectedClassYear(e.target.value)}
               >
@@ -631,7 +636,7 @@ export function SettingsPage() {
             </div>
             <div className="relative w-full sm:w-64">
               <select
-                className="w-full p-2.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                className="input"
                 value=""
                 onChange={(e) => {
                   const student = students.find(s => s.id === e.target.value);
@@ -662,7 +667,7 @@ export function SettingsPage() {
               onClick={handleResetAllCustomLimits}
               className="w-full sm:w-auto flex items-center justify-center px-4 py-2 text-sm text-red-600 hover:text-white border border-red-600 hover:bg-red-600 rounded-md transition-colors duration-200"
             >
-              <RotateCcw className="h-4 w-4 mr-2" />
+              <RotateCcw className="h-4 w-4 me-2" />
               Reset All Custom Limits to Global
             </button>
           </div>
@@ -671,7 +676,7 @@ export function SettingsPage() {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
         {/* Working Days Groups Card */}
-        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden transition-all duration-200 hover:shadow-md dark:hover:border-gray-600">
+        <div className="card border-gray-100 overflow-hidden dark:hover:border-gray-600">
           <div className="p-5">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Working Days</h3>
@@ -680,7 +685,7 @@ export function SettingsPage() {
               </span>
             </div>
 
-            <div className="space-y-3 max-h-48 overflow-y-auto pr-2 -mr-2">
+            <div className="space-y-3 max-h-48 overflow-y-auto pe-2 -me-2">
               {(expandedSections.workingDays ? workingDays : workingDays.slice(0, 3)).map((group) => (
                 <div key={group.id} className="flex items-center justify-between p-2 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700/50">
                   <div className="min-w-0">
@@ -690,7 +695,7 @@ export function SettingsPage() {
                   <div className="flex gap-2">
                     <button
                       onClick={() => handleEditItem('workingDays', group)}
-                      className="ml-2 p-1 text-gray-400 hover:text-blue-500 dark:text-gray-500 dark:hover:text-blue-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                      className="ms-2 p-1 text-gray-400 hover:text-blue-500 dark:text-gray-500 dark:hover:text-blue-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                     >
                       <Edit3 className="h-4 w-4" />
                     </button>
@@ -699,7 +704,7 @@ export function SettingsPage() {
                         e.stopPropagation();
                         handleDeleteWorkingDays(group.id);
                       }}
-                      className="ml-2 p-1 text-gray-400 hover:text-red-500 dark:text-gray-500 dark:hover:text-red-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                      className="ms-2 p-1 text-gray-400 hover:text-red-500 dark:text-gray-500 dark:hover:text-red-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -721,16 +726,16 @@ export function SettingsPage() {
             </button>
             <button
               onClick={() => setIsWorkingDaysModalOpen(true)}
-              className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md shadow-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+              className="btn btn-secondary btn-sm inline-flex"
             >
-              <Plus className="h-3.5 w-3.5 mr-1.5" />
+              <Plus className="h-3.5 w-3.5 me-1.5" />
               Add
             </button>
           </div>
         </div>
 
         {/* Tooth Classes Card */}
-        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden transition-all duration-200 hover:shadow-md dark:hover:border-gray-600">
+        <div className="card border-gray-100 overflow-hidden dark:hover:border-gray-600">
           <div className="p-5">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Tooth Classes</h3>
@@ -746,7 +751,7 @@ export function SettingsPage() {
                   <div className="flex gap-2">
                     <button
                       onClick={() => handleEditItem('toothClass', item)}
-                      className="ml-2 p-1 text-gray-400 hover:text-blue-500 dark:text-gray-500 dark:hover:text-blue-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                      className="ms-2 p-1 text-gray-400 hover:text-blue-500 dark:text-gray-500 dark:hover:text-blue-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                     >
                       <Edit3 className="h-4 w-4" />
                     </button>
@@ -755,7 +760,7 @@ export function SettingsPage() {
                         e.stopPropagation();
                         handleDeleteToothClass(item.id);
                       }}
-                      className="ml-2 p-1 text-gray-400 hover:text-red-500 dark:text-gray-500 dark:hover:text-red-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                      className="ms-2 p-1 text-gray-400 hover:text-red-500 dark:text-gray-500 dark:hover:text-red-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -777,16 +782,16 @@ export function SettingsPage() {
             </button>
             <button
               onClick={() => setIsToothClassModalOpen(true)}
-              className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md shadow-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+              className="btn btn-secondary btn-sm inline-flex"
             >
-              <Plus className="h-3.5 w-3.5 mr-1.5" />
+              <Plus className="h-3.5 w-3.5 me-1.5" />
               Add
             </button>
           </div>
         </div>
 
         {/* Treatments Card */}
-        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden transition-all duration-200 hover:shadow-md dark:hover:border-gray-600">
+        <div className="card border-gray-100 overflow-hidden dark:hover:border-gray-600">
           <div className="p-5">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Treatments</h3>
@@ -802,7 +807,7 @@ export function SettingsPage() {
                   <div className="flex gap-2">
                     <button
                       onClick={() => handleEditItem('treatment', item)}
-                      className="ml-2 p-1 text-gray-400 hover:text-blue-500 dark:text-gray-500 dark:hover:text-blue-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                      className="ms-2 p-1 text-gray-400 hover:text-blue-500 dark:text-gray-500 dark:hover:text-blue-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                     >
                       <Edit3 className="h-4 w-4" />
                     </button>
@@ -811,7 +816,7 @@ export function SettingsPage() {
                         e.stopPropagation();
                         handleDeleteTreatment(item.id);
                       }}
-                      className="ml-2 p-1 text-gray-400 hover:text-red-500 dark:text-gray-500 dark:hover:text-red-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                      className="ms-2 p-1 text-gray-400 hover:text-red-500 dark:text-gray-500 dark:hover:text-red-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -833,16 +838,16 @@ export function SettingsPage() {
             </button>
             <button
               onClick={() => setIsTreatmentModalOpen(true)}
-              className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md shadow-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+              className="btn btn-secondary btn-sm inline-flex"
             >
-              <Plus className="h-3.5 w-3.5 mr-1.5" />
+              <Plus className="h-3.5 w-3.5 me-1.5" />
               Add
             </button>
           </div>
         </div>
 
         {/* Class Years Card */}
-        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden transition-all duration-200 hover:shadow-md dark:hover:border-gray-600">
+        <div className="card border-gray-100 overflow-hidden dark:hover:border-gray-600">
           <div className="p-5">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Class Years</h3>
@@ -858,7 +863,7 @@ export function SettingsPage() {
                   <div className="flex gap-2">
                     <button
                       onClick={() => handleEditItem('classYear', item)}
-                      className="ml-2 p-1 text-gray-400 hover:text-blue-500 dark:text-gray-500 dark:hover:text-blue-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                      className="ms-2 p-1 text-gray-400 hover:text-blue-500 dark:text-gray-500 dark:hover:text-blue-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                     >
                       <Edit3 className="h-4 w-4" />
                     </button>
@@ -867,7 +872,7 @@ export function SettingsPage() {
                         e.stopPropagation();
                         handleDeleteClassYear(item.id);
                       }}
-                      className="ml-2 p-1 text-gray-400 hover:text-red-500 dark:text-gray-500 dark:hover:text-red-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                      className="ms-2 p-1 text-gray-400 hover:text-red-500 dark:text-gray-500 dark:hover:text-red-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -889,16 +894,16 @@ export function SettingsPage() {
             </button>
             <button
               onClick={() => setIsClassYearModalOpen(true)}
-              className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md shadow-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+              className="btn btn-secondary btn-sm inline-flex"
             >
-              <Plus className="h-3.5 w-3.5 mr-1.5" />
+              <Plus className="h-3.5 w-3.5 me-1.5" />
               Add
             </button>
           </div>
         </div>
 
         {/* Universities Card */}
-        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden transition-all duration-200 hover:shadow-md dark:hover:border-gray-600">
+        <div className="card border-gray-100 overflow-hidden dark:hover:border-gray-600">
           <div className="p-5">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
@@ -918,18 +923,15 @@ export function SettingsPage() {
                   <div>
                     <span className="text-sm font-medium text-gray-900 dark:text-white">{item.name}</span>
                     {item.country && (
-                      <span className="text-xs text-gray-400 ml-2 rtl:ml-0 rtl:mr-2">({item.country})</span>
+                      <span className="text-xs text-gray-400 ms-2">({item.country})</span>
                     )}
                   </div>
                   <button
                     onClick={async (e) => {
                       e.stopPropagation();
-                      if (window.confirm(`${language === 'ar' ? 'حذف الجامعة' : 'Delete'} ${item.name}؟`)) {
-                        await supabase.from('universities').delete().eq('id', item.id);
-                        fetchSettings();
-                      }
+                      await confirmDelete('universities', item.id, item.name, fetchSettings);
                     }}
-                    className="ml-2 p-1 text-gray-400 hover:text-red-500 dark:text-gray-500 dark:hover:text-red-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                    className="ms-2 p-1 text-gray-400 hover:text-red-500 dark:text-gray-500 dark:hover:text-red-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -950,16 +952,16 @@ export function SettingsPage() {
             </button>
             <button
               onClick={() => setIsUniversityModalOpen(true)}
-              className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md shadow-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600"
+              className="btn btn-secondary btn-sm inline-flex"
             >
-              <Plus className="h-3.5 w-3.5 mr-1.5" />
+              <Plus className="h-3.5 w-3.5 me-1.5" />
               Add
             </button>
           </div>
         </div>
 
         {/* Certificate Types Card */}
-        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 overflow-hidden transition-all duration-200 hover:shadow-md dark:hover:border-gray-600">
+        <div className="card border-gray-100 overflow-hidden dark:hover:border-gray-600">
           <div className="p-5">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
@@ -980,12 +982,9 @@ export function SettingsPage() {
                   <button
                     onClick={async (e) => {
                       e.stopPropagation();
-                      if (window.confirm(`${language === 'ar' ? 'حذف نوع الشهادة' : 'Delete'} ${item.name}؟`)) {
-                        await supabase.from('certificate_types').delete().eq('id', item.id);
-                        fetchSettings();
-                      }
+                      await confirmDelete('certificate_types', item.id, item.name, fetchSettings);
                     }}
-                    className="ml-2 p-1 text-gray-400 hover:text-red-500 dark:text-gray-500 dark:hover:text-red-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                    className="ms-2 p-1 text-gray-400 hover:text-red-500 dark:text-gray-500 dark:hover:text-red-400 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -1006,9 +1005,9 @@ export function SettingsPage() {
             </button>
             <button
               onClick={() => setIsCertTypeModalOpen(true)}
-              className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md shadow-sm text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600"
+              className="btn btn-secondary btn-sm inline-flex"
             >
-              <Plus className="h-3.5 w-3.5 mr-1.5" />
+              <Plus className="h-3.5 w-3.5 me-1.5" />
               Add
             </button>
           </div>
@@ -1018,7 +1017,7 @@ export function SettingsPage() {
 
       {/* Global Limit Modal */}
       {isGlobalLimitModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+        <div className="modal-overlay">
           <div className="bg-white dark:bg-gray-800 rounded-lg p-6 w-full max-w-md mx-4">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Update Global Patient Limit</h2>
@@ -1032,7 +1031,7 @@ export function SettingsPage() {
 
             <form onSubmit={handleUpdateGlobalLimit} className="space-y-6">
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                <label className="label">
                   Maximum Patients per Doctor
                 </label>
                 <input
@@ -1040,7 +1039,7 @@ export function SettingsPage() {
                   min="1"
                   value={newGlobalLimit}
                   onChange={(e) => setNewGlobalLimit(parseInt(e.target.value) || 1)}
-                  className="w-full p-3 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                  className="input"
                   placeholder="Enter maximum patients"
                 />
               </div>
@@ -1049,13 +1048,13 @@ export function SettingsPage() {
                 <button
                   type="button"
                   onClick={() => setIsGlobalLimitModalOpen(false)}
-                  className="w-full sm:w-auto px-6 py-3 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600 transition-colors duration-200"
+                  className="btn btn-secondary w-full sm:w-auto"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="w-full sm:w-auto px-6 py-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors duration-200"
+                  className="btn btn-primary w-full sm:w-auto"
                 >
                   Update Limit
                 </button>
@@ -1067,7 +1066,7 @@ export function SettingsPage() {
 
       {/* Student Limit Modal */}
       {isStudentLimitModalOpen && selectedStudent && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+        <div className="modal-overlay">
           <div className="bg-white dark:bg-gray-800 rounded-lg p-6 w-full max-w-md mx-4">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">
@@ -1086,7 +1085,7 @@ export function SettingsPage() {
 
             <form onSubmit={handleUpdateStudentLimit} className="space-y-6">
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                <label className="label">
                   Maximum Patients
                 </label>
                 <div className="flex items-center gap-2">
@@ -1095,7 +1094,7 @@ export function SettingsPage() {
                     min="1"
                     value={newStudentLimit}
                     onChange={(e) => setNewStudentLimit(parseInt(e.target.value) || 1)}
-                    className="w-full p-3 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                    className="input"
                     placeholder="Enter maximum patients"
                   />
                 </div>
@@ -1111,13 +1110,13 @@ export function SettingsPage() {
                     setIsStudentLimitModalOpen(false);
                     setSelectedStudent(null);
                   }}
-                  className="w-full sm:w-auto px-6 py-3 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600 transition-colors duration-200"
+                  className="btn btn-secondary w-full sm:w-auto"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="w-full sm:w-auto px-6 py-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors duration-200"
+                  className="btn btn-primary w-full sm:w-auto"
                 >
                   Update Limit
                 </button>
@@ -1129,7 +1128,7 @@ export function SettingsPage() {
 
       {/* Working Days Modal */}
       {isWorkingDaysModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+        <div className="modal-overlay">
           <div className="bg-white dark:bg-gray-800 rounded-lg p-6 w-full max-w-lg mx-4">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Add Working Days Group</h2>
@@ -1143,20 +1142,20 @@ export function SettingsPage() {
 
             <form onSubmit={handleAddWorkingDays} className="space-y-6">
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                <label className="label">
                   Group Name
                 </label>
                 <input
                   type="text"
                   value={newWorkingDays.name}
                   onChange={(e) => setNewWorkingDays({ ...newWorkingDays, name: e.target.value })}
-                  className="w-full p-3 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                  className="input"
                   placeholder="Enter group name"
                 />
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">
+                <label className="label">
                   Working Days
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -1183,13 +1182,13 @@ export function SettingsPage() {
                 <button
                   type="button"
                   onClick={() => setIsWorkingDaysModalOpen(false)}
-                  className="w-full sm:w-auto px-6 py-3 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600 transition-colors duration-200"
+                  className="btn btn-secondary w-full sm:w-auto"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="w-full sm:w-auto px-6 py-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors duration-200"
+                  className="btn btn-primary w-full sm:w-auto"
                 >
                   Add Group
                 </button>
@@ -1201,7 +1200,7 @@ export function SettingsPage() {
 
       {/* Tooth Class Modal */}
       {isToothClassModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+        <div className="modal-overlay">
           <div className="bg-white dark:bg-gray-800 rounded-lg p-6 w-full max-w-lg mx-4">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Add Tooth Class</h2>
@@ -1215,14 +1214,14 @@ export function SettingsPage() {
 
             <form onSubmit={handleAddToothClass} className="space-y-6">
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                <label className="label">
                   Class Name
                 </label>
                 <input
                   type="text"
                   value={newToothClass}
                   onChange={(e) => setNewToothClass(e.target.value)}
-                  className="w-full p-3 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                  className="input"
                   placeholder="Enter tooth class name"
                 />
               </div>
@@ -1231,13 +1230,13 @@ export function SettingsPage() {
                 <button
                   type="button"
                   onClick={() => setIsToothClassModalOpen(false)}
-                  className="w-full sm:w-auto px-6 py-3 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600 transition-colors duration-200"
+                  className="btn btn-secondary w-full sm:w-auto"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="w-full sm:w-auto px-6 py-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors duration-200"
+                  className="btn btn-primary w-full sm:w-auto"
                 >
                   Add Class
                 </button>
@@ -1249,7 +1248,7 @@ export function SettingsPage() {
 
       {/* Treatment Modal */}
       {isTreatmentModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+        <div className="modal-overlay">
           <div className="bg-white dark:bg-gray-800 rounded-lg p-6 w-full max-w-lg mx-4">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Add Treatment</h2>
@@ -1263,14 +1262,14 @@ export function SettingsPage() {
 
             <form onSubmit={handleAddTreatment} className="space-y-6">
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                <label className="label">
                   Treatment Name
                 </label>
                 <input
                   type="text"
                   value={newTreatment}
                   onChange={(e) => setNewTreatment(e.target.value)}
-                  className="w-full p-3 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                  className="input"
                   placeholder="Enter treatment name"
                 />
               </div>
@@ -1279,13 +1278,13 @@ export function SettingsPage() {
                 <button
                   type="button"
                   onClick={() => setIsTreatmentModalOpen(false)}
-                  className="w-full sm:w-auto px-6 py-3 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600 transition-colors duration-200"
+                  className="btn btn-secondary w-full sm:w-auto"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="w-full sm:w-auto px-6 py-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors duration-200"
+                  className="btn btn-primary w-full sm:w-auto"
                 >
                   Add Treatment
                 </button>
@@ -1297,7 +1296,7 @@ export function SettingsPage() {
 
       {/* Class Year Modal */}
       {isClassYearModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+        <div className="modal-overlay">
           <div className="bg-white dark:bg-gray-800 rounded-lg p-6 w-full max-w-lg mx-4">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Add Class Year</h2>
@@ -1312,7 +1311,7 @@ export function SettingsPage() {
             <form onSubmit={handleAddClassYear} className="space-y-6">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                  <label className="label">
                     Start Year
                   </label>
                   <input
@@ -1321,12 +1320,12 @@ export function SettingsPage() {
                     max="2100"
                     value={newClassYear.startYear}
                     onChange={(e) => setNewClassYear({ ...newClassYear, startYear: e.target.value })}
-                    className="w-full p-3 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                    className="input"
                     placeholder="2024"
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                  <label className="label">
                     End Year
                   </label>
                   <input
@@ -1335,7 +1334,7 @@ export function SettingsPage() {
                     max="2100"
                     value={newClassYear.endYear}
                     onChange={(e) => setNewClassYear({ ...newClassYear, endYear: e.target.value })}
-                    className="w-full p-3 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                    className="input"
                     placeholder="2025"
                   />
                 </div>
@@ -1345,13 +1344,13 @@ export function SettingsPage() {
                 <button
                   type="button"
                   onClick={() => setIsClassYearModalOpen(false)}
-                  className="w-full sm:w-auto px-6 py-3 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600 transition-colors duration-200"
+                  className="btn btn-secondary w-full sm:w-auto"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="w-full sm:w-auto px-6 py-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors duration-200"
+                  className="btn btn-primary w-full sm:w-auto"
                 >
                   Add Class Year
                 </button>
@@ -1362,7 +1361,7 @@ export function SettingsPage() {
       )}
       {/* University Modal */}
       {isUniversityModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+        <div className="modal-overlay">
           <div className="bg-white dark:bg-gray-800 rounded-lg p-6 w-full max-w-lg mx-4">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">
@@ -1396,7 +1395,7 @@ export function SettingsPage() {
               className="space-y-4"
             >
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                <label className="label">
                   {language === 'ar' ? 'اسم الجامعة' : 'University Name'}
                 </label>
                 <input
@@ -1405,12 +1404,12 @@ export function SettingsPage() {
                   value={newUniversity.name}
                   onChange={(e) => setNewUniversity({ ...newUniversity, name: e.target.value })}
                   placeholder={language === 'ar' ? 'جامعة المنصورة' : 'Mansoura University'}
-                  className="w-full p-3 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                  className="input"
                 />
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                <label className="label">
                   {language === 'ar' ? 'الدولة' : 'Country'}
                 </label>
                 <input
@@ -1418,7 +1417,7 @@ export function SettingsPage() {
                   value={newUniversity.country}
                   onChange={(e) => setNewUniversity({ ...newUniversity, country: e.target.value })}
                   placeholder={language === 'ar' ? 'مصر' : 'Egypt'}
-                  className="w-full p-3 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                  className="input"
                 />
               </div>
 
@@ -1432,7 +1431,7 @@ export function SettingsPage() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-emerald-600 text-white rounded-lg text-sm font-semibold"
+                  className="btn btn-success"
                 >
                   Save
                 </button>
@@ -1444,7 +1443,7 @@ export function SettingsPage() {
 
       {/* Certificate Type Modal */}
       {isCertTypeModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+        <div className="modal-overlay">
           <div className="bg-white dark:bg-gray-800 rounded-lg p-6 w-full max-w-md mx-4">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-xl font-semibold text-gray-900 dark:text-white">
@@ -1477,7 +1476,7 @@ export function SettingsPage() {
               className="space-y-4"
             >
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                <label className="label">
                   {language === 'ar' ? 'نوع الشهادة' : 'Certificate Type Name'}
                 </label>
                 <input
@@ -1486,7 +1485,7 @@ export function SettingsPage() {
                   value={newCertType}
                   onChange={(e) => setNewCertType(e.target.value)}
                   placeholder={language === 'ar' ? 'دكتوراه فخرية / زمالة' : 'Fellowship'}
-                  className="w-full p-3 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                  className="input"
                 />
               </div>
 
@@ -1500,7 +1499,7 @@ export function SettingsPage() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-purple-600 text-white rounded-lg text-sm font-semibold"
+                  className="btn btn-primary"
                 >
                   Save
                 </button>

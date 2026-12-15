@@ -1,23 +1,49 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  Users, UserPlus, Search, Filter, Download, Award, Clock,
-  CheckCircle2, ShieldCheck, ChevronDown, RefreshCw, Layers,
-  Phone, CreditCard, Building, Calendar, Edit, Trash2, Eye,
-  Sparkles, X, LayoutGrid, List, MapPin, Briefcase, ArrowLeftRight, Globe,
-  GraduationCap, BookOpen, UserCheck, BarChart3, Share2
+  Users,
+  UserPlus,
+  Filter,
+  Download,
+  Award,
+  Clock,
+  CheckCircle2,
+  ShieldCheck,
+  RefreshCw,
+  Phone,
+  CreditCard,
+  Calendar,
+  Trash2,
+  Eye,
+  Sparkles,
+  X,
+  LayoutGrid,
+  List,
+  MapPin,
+  Briefcase,
+  ArrowLeftRight,
+  Globe,
+  GraduationCap,
+  BarChart3,
+  Share2
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { fetchAll } from '../lib/fetchAll';
 import type {
   Doctor, DoctorWithDetails, University, CertificateType,
   DoctorFilterState, DoctorCertificate, DoctorEmploymentHistory
 } from '../types';
 import { useLanguage } from '../context/LanguageContext';
+import { CountDot, PageHeader, SearchInput, TableSkeleton } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { WhatsAppButton } from '../components/common/WhatsAppButton';
 import {
-  getCertificateSummary, getCurrentEmploymentStatus,
-  formatDate, getYearFromDate, formatDisplayValue,
-  getNormalizedBirthDate, getDoctorAge, getDoctorBirthDate
+  getCertificateSummary,
+  getCurrentEmploymentStatus,
+  formatDate,
+  getYearFromDate,
+  getNormalizedBirthDate,
+  getDoctorAge,
+  getDoctorBirthDate
 } from '../utils/doctorUtils';
 import { DEFAULT_CERTIFICATE_TITLES } from '../utils/suggestionUtils';
 import { DoctorFormModal } from '../components/doctors/DoctorFormModal';
@@ -27,10 +53,10 @@ import { DoctorExportDropdown } from '../components/doctors/DoctorExportDropdown
 import { DoctorDetailedStatsModal } from '../components/doctors/DoctorDetailedStatsModal';
 import { DoctorShareLinkModal } from '../components/doctors/DoctorShareLinkModal';
 import * as XLSX from 'xlsx';
-import Swal from 'sweetalert2';
+import Swal from '../lib/swal';
 
 export function DoctorsPage() {
-  const { t, language } = useLanguage();
+  const { t, tr, language } = useLanguage();
   const { organizationId } = useAuth();
 
   const [doctors, setDoctors] = useState<DoctorWithDetails[]>([]);
@@ -83,11 +109,16 @@ export function DoctorsPage() {
         univsRes,
         typesRes
       ] = await Promise.all([
-        supabase.from('doctors').select('*').order('created_at', { ascending: false }),
-        supabase.from('doctor_employment_history').select('*').order('created_at', { ascending: false }),
-        supabase.from('doctor_certificates').select('*').order('created_at', { ascending: false }),
-        supabase.from('doctor_promotions').select('*').order('created_at', { ascending: false }),
-        supabase.from('doctor_financial_grades').select('*').order('created_at', { ascending: false }),
+        // Only this clinic's doctors (plus older rows saved without a clinic).
+        fetchAll<Doctor>((from, to) => {
+          let q = supabase.from('doctors').select('*');
+          if (organizationId) q = q.or(`organization_id.eq.${organizationId},organization_id.is.null`);
+          return q.order('created_at', { ascending: false }).order('id').range(from, to);
+        }),
+        fetchAll<DoctorEmploymentHistory>((from, to) => supabase.from('doctor_employment_history').select('*').order('created_at', { ascending: false }).order('id').range(from, to)),
+        fetchAll<DoctorCertificate>((from, to) => supabase.from('doctor_certificates').select('*').order('created_at', { ascending: false }).order('id').range(from, to)),
+        fetchAll<any>((from, to) => supabase.from('doctor_promotions').select('*').order('created_at', { ascending: false }).order('id').range(from, to)),
+        fetchAll<any>((from, to) => supabase.from('doctor_financial_grades').select('*').order('created_at', { ascending: false }).order('id').range(from, to)),
         supabase.from('universities').select('*').order('name'),
         supabase.from('certificate_types').select('*').order('name')
       ]);
@@ -95,17 +126,26 @@ export function DoctorsPage() {
       if (docsRes.error) throw docsRes.error;
 
       const rawDoctors = docsRes.data || [];
-      const allHistory = historyRes.data || [];
-      const allCerts = certsRes.data || [];
-      const allProms = promsRes.data || [];
-      const allGrades = gradesRes.data || [];
+      // Group the related rows by doctor once, instead of scanning every list per doctor.
+      const byDoctor = <T extends { doctor_id: string }>(rows: T[]) => {
+        const map = new Map<string, T[]>();
+        rows.forEach((r) => {
+          const list = map.get(r.doctor_id);
+          if (list) list.push(r); else map.set(r.doctor_id, [r]);
+        });
+        return map;
+      };
+      const historyBy = byDoctor(historyRes.data || []);
+      const certsBy = byDoctor(certsRes.data || []);
+      const promsBy = byDoctor(promsRes.data || []);
+      const gradesBy = byDoctor(gradesRes.data || []);
 
       // Combine relational data for fast searching and structured filtering
       const doctorsWithDetails: DoctorWithDetails[] = rawDoctors.map((doc) => {
-        const docHistory = allHistory.filter((h) => h.doctor_id === doc.id);
-        const docCerts = allCerts.filter((c) => c.doctor_id === doc.id);
-        const docProms = allProms.filter((p) => p.doctor_id === doc.id);
-        const docGrades = allGrades.filter((g) => g.doctor_id === doc.id);
+        const docHistory = historyBy.get(doc.id) || [];
+        const docCerts = certsBy.get(doc.id) || [];
+        const docProms = promsBy.get(doc.id) || [];
+        const docGrades = gradesBy.get(doc.id) || [];
         const current_status = getCurrentEmploymentStatus(docHistory);
         const current_financial_grade = docGrades.find(g => !g.end_date) || docGrades[0] || null;
 
@@ -129,7 +169,7 @@ export function DoctorsPage() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [organizationId]);
 
   useEffect(() => {
     fetchData();
@@ -248,7 +288,10 @@ export function DoctorsPage() {
         } else if (filters.administrativeDuty === 'outside_dept') {
           if (!hasAdmin || scope !== 'خارج القسم') return false;
         } else if (filters.administrativeDuty === 'head_of_dept') {
-          if (!hasAdmin || !role?.includes('رئيس القسم')) return false;
+          // Head of department, written any of the usual ways, but not the deputy.
+          const r = (role || '').replace(/\s+/g, ' ').trim();
+          const isHead = /رئيس (مجلس )?(ال)?قسم/.test(r) && !/نائب|وكيل/.test(r);
+          if (!hasAdmin || !isHead) return false;
         } else if (filters.administrativeDuty === 'no_admin') {
           if (hasAdmin) return false;
         }
@@ -564,400 +607,147 @@ export function DoctorsPage() {
     });
   };
 
+  const tiles: { key: string; label: string; value: number; icon: React.ReactNode; active: boolean; onClick: () => void }[] = [
+    { key: 'total', label: t('totalDoctors'), value: stats.total, icon: <Users className="h-4 w-4" />, active: activeFiltersCount === 0 && !filters.search, onClick: clearAllFilters },
+    { key: 'duty', label: t('activeWorkforce'), value: stats.activeDuty, icon: <ShieldCheck className="h-4 w-4" />, active: filters.dutyStatus === 'active_duty',
+      onClick: () => setFilters((prev) => ({ ...prev, dutyStatus: prev.dutyStatus === 'active_duty' ? 'all' : 'active_duty', employmentStatus: prev.employmentStatus === 'إجازة' ? 'all' : prev.employmentStatus })) },
+    { key: 'leave', label: t('onLeave'), value: stats.onLeave, icon: <Clock className="h-4 w-4" />, active: filters.dutyStatus === 'on_leave' || filters.employmentStatus === 'إجازة',
+      onClick: () => setFilters((prev) => ({ ...prev, dutyStatus: prev.dutyStatus === 'on_leave' ? 'all' : 'on_leave', employmentStatus: 'all' })) },
+    { key: 'core', label: t('coreStaff'), value: stats.coreStaff, icon: <Users className="h-4 w-4" />, active: filters.employmentStatus === 'قوة أساسية',
+      onClick: () => setFilters((prev) => ({ ...prev, employmentStatus: prev.employmentStatus === 'قوة أساسية' ? 'all' : 'قوة أساسية' })) },
+    { key: 'deputed', label: t('deputation'), value: stats.deputed, icon: <ArrowLeftRight className="h-4 w-4" />,
+      active: ['انتداب', 'انتداب_إلى_المستشفى', 'انتداب_خارج_المستشفى', 'ندب'].includes(filters.employmentStatus),
+      onClick: () => setFilters((prev) => ({ ...prev, employmentStatus: prev.employmentStatus === 'انتداب' ? 'all' : 'انتداب' })) },
+    { key: 'loaned', label: t('loaned'), value: stats.loaned, icon: <Globe className="h-4 w-4" />, active: filters.employmentStatus === 'إعارة',
+      onClick: () => setFilters((prev) => ({ ...prev, employmentStatus: prev.employmentStatus === 'إعارة' ? 'all' : 'إعارة' })) },
+    { key: 'degrees', label: t('higherDegrees'), value: stats.higherDegrees, icon: <Award className="h-4 w-4" />, active: filters.certificateStatus === 'obtained',
+      onClick: () => setFilters((prev) => ({ ...prev, certificateStatus: prev.certificateStatus === 'obtained' ? 'all' : 'obtained' })) },
+    { key: 'study', label: t('inStudy'), value: stats.inStudy, icon: <Sparkles className="h-4 w-4" />, active: filters.certificateStatus === 'in_progress',
+      onClick: () => setFilters((prev) => ({ ...prev, certificateStatus: prev.certificateStatus === 'in_progress' ? 'all' : 'in_progress' })) },
+    { key: 'confirmed', label: t('confirmedDoctorsCount'), value: stats.confirmed, icon: <CheckCircle2 className="h-4 w-4" />, active: filters.confirmationStatus === 'confirmed',
+      onClick: () => setFilters((prev) => ({ ...prev, confirmationStatus: prev.confirmationStatus === 'confirmed' ? 'all' : 'confirmed' })) },
+    { key: 'admin', label: t('administrativeStaff'), value: stats.adminStaff, icon: <Briefcase className="h-4 w-4" />, active: filters.administrativeDuty !== 'all' && filters.administrativeDuty !== 'no_admin',
+      onClick: () => setFilters((prev) => ({ ...prev, administrativeDuty: prev.administrativeDuty === 'has_admin' ? 'all' : 'has_admin' })) },
+  ];
+
   return (
-    <div className="space-y-4 sm:space-y-6 animate-in fade-in duration-200">
-      
-      {/* Page Title & Main Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-        <div>
-          <h1 className="text-xl sm:text-2xl md:text-3xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
-            <Users className="w-6 h-6 sm:w-8 sm:h-8 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <span>{t('doctors')}</span>
-          </h1>
-          <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-0.5 sm:mt-1">
-            {language === 'ar' 
-              ? 'إدارة بيانات الأطباء والسجل الوظيفي والشهادات العلمية والترقيات والدرجات المالية' 
-              : 'Doctor profiles, employment timeline, certificates & career progression'}
-          </p>
-        </div>
+    <div className="space-y-5">
+      <PageHeader
+        title={t('doctors')}
+        description={tr('Doctor profiles, employment history, certificates and promotions', 'بيانات الأطباء والسجل الوظيفي والشهادات والترقيات')}
+        actions={
+          <>
+            <button
+              onClick={() => { setRefreshing(true); fetchData(); }}
+              className="icon-btn h-10 w-10 border border-gray-200 dark:border-gray-700"
+              title={tr('Refresh', 'تحديث')}
+              aria-label={tr('Refresh', 'تحديث')}
+            >
+              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+            </button>
+            <button onClick={() => setIsShareLinkOpen(true)} className="btn btn-secondary" title={tr('Registration link', 'رابط التسجيل')}>
+              <Share2 className="h-4 w-4" />
+              <span className="hidden xl:inline">{tr('Registration link', 'رابط التسجيل')}</span>
+            </button>
+            <button onClick={() => setIsDetailedStatsOpen(true)} className="btn btn-secondary" title={tr('Report', 'التقرير')}>
+              <BarChart3 className="h-4 w-4" />
+              <span className="hidden xl:inline">{tr('Report', 'التقرير')}</span>
+            </button>
+            <button onClick={handleExportExcel} className="btn btn-secondary" title={t('Export')}>
+              <Download className="h-4 w-4" />
+              <span className="hidden xl:inline">{t('Export')}</span>
+            </button>
+            <button onClick={() => setIsAddDoctorOpen(true)} className="btn btn-primary">
+              <UserPlus className="h-4 w-4" />
+              {t('addDoctor')}
+            </button>
+          </>
+        }
+      />
 
-        <div className="flex items-center flex-wrap gap-2 w-full sm:w-auto">
+      {/* Quick filters: each tile toggles a filter */}
+      <div className="-mx-4 flex snap-x gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:grid-cols-5 sm:overflow-visible sm:px-0 sm:pb-0">
+        {tiles.map((tile) => (
           <button
-            onClick={() => setIsShareLinkOpen(true)}
-            className="px-3 sm:px-4 py-2 sm:py-2.5 bg-gradient-to-r from-teal-50 to-emerald-50 dark:from-teal-950/40 dark:to-emerald-950/40 border border-teal-200 dark:border-teal-800/80 hover:border-teal-300 text-teal-700 dark:text-teal-300 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 sm:gap-2 shadow-sm transition-all hover:shadow hover:scale-[1.02] active:scale-95"
-            title={language === 'ar' ? 'توليد ومشاركة رابط تسجيل بيانات الأطباء' : 'Share Doctor Registration Link'}
+            key={tile.key}
+            type="button"
+            onClick={tile.onClick}
+            aria-pressed={tile.active}
+            className={`card flex w-40 shrink-0 snap-start items-center gap-3 px-3 py-2.5 sm:items-start text-start transition sm:w-auto hover:border-brand-300 dark:hover:border-brand-700 ${
+              tile.active ? 'border-brand-400 bg-brand-50/60 ring-1 ring-brand-400 dark:border-brand-600 dark:bg-brand-950/40' : ''
+            }`}
           >
-            <Share2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-teal-600 dark:text-teal-400" />
-            <span>{language === 'ar' ? 'رابط تسجيل الأطباء' : 'Registration Link'}</span>
+            <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg sm:hidden xl:grid ${tile.active ? 'bg-brand-600 text-white' : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'}`}>
+              {tile.icon}
+            </span>
+            <span className="min-w-0">
+              <span className="block text-lg font-semibold leading-tight text-gray-900 dark:text-white tabular">{tile.value}</span>
+              <span className="line-clamp-2 block text-xs leading-snug text-gray-500 dark:text-gray-400">{tile.label}</span>
+            </span>
           </button>
-
-          <button
-            onClick={() => setIsDetailedStatsOpen(true)}
-            className="px-3 sm:px-4 py-2 sm:py-2.5 bg-gradient-to-r from-purple-50 to-indigo-50 dark:from-purple-950/40 dark:to-indigo-950/40 border border-purple-200 dark:border-purple-800/80 hover:border-purple-300 text-purple-700 dark:text-purple-300 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5 sm:gap-2 shadow-sm transition-all hover:shadow hover:scale-[1.02] active:scale-95"
-            title={language === 'ar' ? 'عرض التقرير الإحصائي والتفصيلي للدرجات والتخصصات' : 'View Detailed Statistics & Degrees Report'}
-          >
-            <BarChart3 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-purple-600 dark:text-purple-400" />
-            <span>{language === 'ar' ? 'التقرير الإحصائي والتفصيلي' : 'Detailed Report'}</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setRefreshing(true);
-              fetchData();
-            }}
-            className="p-2 sm:p-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-xl shadow-sm transition-all"
-            title={t('search')}
-          >
-            <RefreshCw className={`w-4 h-4 sm:w-5 sm:h-5 ${refreshing ? 'animate-spin text-indigo-600' : ''}`} />
-          </button>
-
-          <button
-            onClick={handleExportExcel}
-            className="px-3 sm:px-4 py-2 sm:py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 sm:gap-2 shadow-sm transition-all"
-          >
-            <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600" />
-            <span>{language === 'ar' ? 'تصدير Excel' : 'Export'}</span>
-          </button>
-
-          <button
-            onClick={() => setIsAddDoctorOpen(true)}
-            className="flex-1 sm:flex-initial px-3.5 sm:px-5 py-2 sm:py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 sm:gap-2 shadow-lg shadow-indigo-600/30 transition-all transform hover:-translate-y-0.5"
-          >
-            <UserPlus className="w-4 h-4 sm:w-5 sm:h-5" />
-            <span>{t('addDoctor')}</span>
-          </button>
-        </div>
+        ))}
       </div>
 
-      {/* Top Quick Stats Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 xl:grid-cols-10 gap-2 sm:gap-2.5">
-        {/* Total Doctors */}
-        <button
-          type="button"
-          onClick={clearAllFilters}
-          className={`p-2.5 sm:p-3 bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border text-start flex flex-col justify-between transition-all hover:shadow-md hover:-translate-y-0.5 group ${
-            activeFiltersCount === 0 && !filters.search
-              ? 'border-indigo-300 dark:border-indigo-700 ring-2 ring-indigo-500/20 bg-indigo-50/20 dark:bg-indigo-950/20'
-              : 'border-gray-200 dark:border-gray-700'
-          }`}
-          title={language === 'ar' ? 'عرض كافة الأطباء' : 'View all doctors'}
-        >
-          <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 w-full">
-            <span className="text-[11px] sm:text-xs font-semibold truncate">{t('totalDoctors')}</span>
-            <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-600 dark:text-indigo-400 group-hover:scale-110 transition-transform shrink-0" />
-          </div>
-          <p className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white mt-1.5">{stats.total}</p>
-        </button>
-
-        {/* Active Workforce / On Duty */}
-        <button
-          type="button"
-          onClick={() => setFilters((prev) => ({ ...prev, dutyStatus: prev.dutyStatus === 'active_duty' ? 'all' : 'active_duty', employmentStatus: prev.employmentStatus === 'إجازة' ? 'all' : prev.employmentStatus }))}
-          className={`p-2.5 sm:p-3 bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border text-start flex flex-col justify-between transition-all hover:shadow-md hover:-translate-y-0.5 group ${
-            filters.dutyStatus === 'active_duty'
-              ? 'border-emerald-500 dark:border-emerald-500 ring-2 ring-emerald-500/30 bg-emerald-50/40 dark:bg-emerald-950/30'
-              : 'border-gray-200 dark:border-gray-700'
-          }`}
-          title={language === 'ar' ? 'تصفية: على رأس العمل (غير مجازين)' : 'Filter: Active Workforce (Not on leave)'}
-        >
-          <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 w-full">
-            <span className="text-[11px] sm:text-xs font-semibold truncate text-emerald-700 dark:text-emerald-400">{t('activeWorkforce')}</span>
-            <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 dark:text-emerald-400 group-hover:scale-110 transition-transform shrink-0" />
-          </div>
-          <p className="text-lg sm:text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1.5">{stats.activeDuty}</p>
-        </button>
-
-        {/* On Leave */}
-        <button
-          type="button"
-          onClick={() => setFilters((prev) => ({ ...prev, dutyStatus: prev.dutyStatus === 'on_leave' ? 'all' : 'on_leave', employmentStatus: 'all' }))}
-          className={`p-2.5 sm:p-3 bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border text-start flex flex-col justify-between transition-all hover:shadow-md hover:-translate-y-0.5 group ${
-            filters.dutyStatus === 'on_leave' || filters.employmentStatus === 'إجازة'
-              ? 'border-amber-400 dark:border-amber-600 ring-2 ring-amber-500/20 bg-amber-50/30 dark:bg-amber-950/20'
-              : 'border-gray-200 dark:border-gray-700'
-          }`}
-          title={language === 'ar' ? 'تصفية: الأطباء في إجازة فقط' : 'Filter: On Leave Only'}
-        >
-          <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 w-full">
-            <span className="text-[11px] sm:text-xs font-semibold truncate text-amber-700 dark:text-amber-400">{t('onLeave')}</span>
-            <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-600 dark:text-amber-400 group-hover:scale-110 transition-transform shrink-0" />
-          </div>
-          <p className="text-lg sm:text-xl font-bold text-amber-600 dark:text-amber-400 mt-1.5">{stats.onLeave}</p>
-        </button>
-
-        {/* Core Staff */}
-        <button
-          type="button"
-          onClick={() => setFilters((prev) => ({ ...prev, employmentStatus: prev.employmentStatus === 'قوة أساسية' ? 'all' : 'قوة أساسية' }))}
-          className={`p-2.5 sm:p-3 bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border text-start flex flex-col justify-between transition-all hover:shadow-md hover:-translate-y-0.5 group ${
-            filters.employmentStatus === 'قوة أساسية'
-              ? 'border-teal-400 dark:border-teal-600 ring-2 ring-teal-500/20 bg-teal-50/30 dark:bg-teal-950/20'
-              : 'border-gray-200 dark:border-gray-700'
-          }`}
-          title={language === 'ar' ? 'تصفية: قوة أساسية' : 'Filter: Core Staff'}
-        >
-          <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 w-full">
-            <span className="text-[11px] sm:text-xs font-semibold truncate">{t('coreStaff')}</span>
-            <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-teal-600 dark:text-teal-400 group-hover:scale-110 transition-transform shrink-0" />
-          </div>
-          <p className="text-lg sm:text-xl font-bold text-teal-600 dark:text-teal-400 mt-1.5">{stats.coreStaff}</p>
-        </button>
-
-        {/* Deputation */}
-        <button
-          type="button"
-          onClick={() => setFilters((prev) => ({ ...prev, employmentStatus: prev.employmentStatus === 'انتداب' ? 'all' : 'انتداب' }))}
-          className={`p-2.5 sm:p-3 bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border text-start flex flex-col justify-between transition-all hover:shadow-md hover:-translate-y-0.5 group ${
-            filters.employmentStatus === 'انتداب' || filters.employmentStatus === 'انتداب_إلى_المستشفى' || filters.employmentStatus === 'انتداب_خارج_المستشفى' || filters.employmentStatus === 'ندب'
-              ? 'border-sky-400 dark:border-sky-600 ring-2 ring-sky-500/20 bg-sky-50/30 dark:bg-sky-950/20'
-              : 'border-gray-200 dark:border-gray-700'
-          }`}
-          title={language === 'ar' ? 'تصفية: منتدب' : 'Filter: Deputed'}
-        >
-          <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 w-full">
-            <span className="text-[11px] sm:text-xs font-semibold truncate">{t('deputation')}</span>
-            <ArrowLeftRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-600 dark:text-sky-400 group-hover:scale-110 transition-transform shrink-0" />
-          </div>
-          <p className="text-lg sm:text-xl font-bold text-sky-600 dark:text-sky-400 mt-1.5">{stats.deputed}</p>
-        </button>
-
-        {/* Loan */}
-        <button
-          type="button"
-          onClick={() => setFilters((prev) => ({ ...prev, employmentStatus: prev.employmentStatus === 'إعارة' ? 'all' : 'إعارة' }))}
-          className={`p-2.5 sm:p-3 bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border text-start flex flex-col justify-between transition-all hover:shadow-md hover:-translate-y-0.5 group ${
-            filters.employmentStatus === 'إعارة'
-              ? 'border-purple-400 dark:border-purple-600 ring-2 ring-purple-500/20 bg-purple-50/30 dark:bg-purple-950/20'
-              : 'border-gray-200 dark:border-gray-700'
-          }`}
-          title={language === 'ar' ? 'تصفية: إعارة' : 'Filter: Loaned'}
-        >
-          <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 w-full">
-            <span className="text-[11px] sm:text-xs font-semibold truncate">{t('loaned')}</span>
-            <Globe className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-purple-600 dark:text-purple-400 group-hover:scale-110 transition-transform shrink-0" />
-          </div>
-          <p className="text-lg sm:text-xl font-bold text-purple-600 dark:text-purple-400 mt-1.5">{stats.loaned}</p>
-        </button>
-
-        {/* Higher Degrees */}
-        <button
-          type="button"
-          onClick={() => setFilters((prev) => ({ ...prev, certificateStatus: prev.certificateStatus === 'obtained' ? 'all' : 'obtained' }))}
-          className={`p-2.5 sm:p-3 bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border text-start flex flex-col justify-between transition-all hover:shadow-md hover:-translate-y-0.5 group ${
-            filters.certificateStatus === 'obtained'
-              ? 'border-fuchsia-400 dark:border-fuchsia-600 ring-2 ring-fuchsia-500/20 bg-fuchsia-50/30 dark:bg-fuchsia-950/20'
-              : 'border-gray-200 dark:border-gray-700'
-          }`}
-          title={language === 'ar' ? 'تصفية: حاصلين على دراسات عليا' : 'Filter: Higher Degrees'}
-        >
-          <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 w-full">
-            <span className="text-[11px] sm:text-xs font-semibold truncate">{t('higherDegrees')}</span>
-            <Award className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-fuchsia-600 dark:text-fuchsia-400 group-hover:scale-110 transition-transform shrink-0" />
-          </div>
-          <p className="text-lg sm:text-xl font-bold text-fuchsia-600 dark:text-fuchsia-400 mt-1.5">{stats.higherDegrees}</p>
-        </button>
-
-        {/* Currently Studying */}
-        <button
-          type="button"
-          onClick={() => setFilters((prev) => ({ ...prev, certificateStatus: prev.certificateStatus === 'in_progress' ? 'all' : 'in_progress' }))}
-          className={`p-2.5 sm:p-3 bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border text-start flex flex-col justify-between transition-all hover:shadow-md hover:-translate-y-0.5 group ${
-            filters.certificateStatus === 'in_progress'
-              ? 'border-blue-400 dark:border-blue-600 ring-2 ring-blue-500/20 bg-blue-50/30 dark:bg-blue-950/20'
-              : 'border-gray-200 dark:border-gray-700'
-          }`}
-          title={language === 'ar' ? 'تصفية: قيد الدراسة' : 'Filter: Currently Studying'}
-        >
-          <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 w-full">
-            <span className="text-[11px] sm:text-xs font-semibold truncate">{t('inStudy')}</span>
-            <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-600 dark:text-blue-400 group-hover:scale-110 transition-transform shrink-0" />
-          </div>
-          <p className="text-lg sm:text-xl font-bold text-blue-600 dark:text-blue-400 mt-1.5">{stats.inStudy}</p>
-        </button>
-
-        {/* Confirmed Doctors */}
-        <button
-          type="button"
-          onClick={() => setFilters((prev) => ({ ...prev, confirmationStatus: prev.confirmationStatus === 'confirmed' ? 'all' : 'confirmed' }))}
-          className={`p-2.5 sm:p-3 bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border text-start flex flex-col justify-between transition-all hover:shadow-md hover:-translate-y-0.5 group ${
-            filters.confirmationStatus === 'confirmed'
-              ? 'border-emerald-400 dark:border-emerald-600 ring-2 ring-emerald-500/20 bg-emerald-50/30 dark:bg-emerald-950/20'
-              : 'border-gray-200 dark:border-gray-700'
-          }`}
-          title={language === 'ar' ? 'تصفية: البيانات المؤكدة' : 'Filter: Confirmed Data'}
-        >
-          <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 w-full">
-            <span className="text-[11px] sm:text-xs font-semibold truncate">{t('confirmedDoctorsCount')}</span>
-            <CheckCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 dark:text-emerald-400 group-hover:scale-110 transition-transform shrink-0" />
-          </div>
-          <p className="text-lg sm:text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1.5">{stats.confirmed}</p>
-        </button>
-
-        {/* Administrative Roles */}
-        <button
-          type="button"
-          onClick={() => setFilters((prev) => ({ ...prev, administrativeDuty: prev.administrativeDuty === 'has_admin' ? 'all' : 'has_admin' }))}
-          className={`p-2.5 sm:p-3 bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border text-start flex flex-col justify-between transition-all hover:shadow-md hover:-translate-y-0.5 group ${
-            filters.administrativeDuty !== 'all' && filters.administrativeDuty !== 'no_admin'
-              ? 'border-rose-400 dark:border-rose-600 ring-2 ring-rose-500/20 bg-rose-50/30 dark:bg-rose-950/20'
-              : 'border-gray-200 dark:border-gray-700'
-          }`}
-          title={language === 'ar' ? 'تصفية: تكليف إداري' : 'Filter: Administrative Duty'}
-        >
-          <div className="flex items-center justify-between text-gray-500 dark:text-gray-400 w-full">
-            <span className="text-[11px] sm:text-xs font-semibold truncate">{t('administrativeStaff')}</span>
-            <Briefcase className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-600 dark:text-rose-400 group-hover:scale-110 transition-transform shrink-0" />
-          </div>
-          <p className="text-lg sm:text-xl font-bold text-rose-600 dark:text-rose-400 mt-1.5">{stats.adminStaff}</p>
-        </button>
-      </div>
-
-      {/* Search & Filter Control Bar */}
-      <div className="bg-white dark:bg-gray-800 p-3 sm:p-4 rounded-xl sm:rounded-2xl border border-gray-200 dark:border-gray-700 shadow-sm space-y-3">
-        <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5 sm:gap-3">
-          
-          {/* Quick Workforce Status Tabs (All / Active Duty / On Leave) */}
-          <div className="flex items-center gap-1 bg-gray-100 dark:bg-gray-700/70 p-1 rounded-xl shrink-0">
-            <button
-              type="button"
-              onClick={() => setFilters(prev => ({ ...prev, dutyStatus: 'all', employmentStatus: prev.employmentStatus === 'إجازة' ? 'all' : prev.employmentStatus }))}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                (!filters.dutyStatus || filters.dutyStatus === 'all') && filters.employmentStatus !== 'إجازة'
-                  ? 'bg-white dark:bg-gray-600 text-gray-900 dark:text-white shadow-sm'
-                  : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
-              }`}
+      {/* Search, sort, filters */}
+      <div className="space-y-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <SearchInput
+            className="flex-1"
+            value={filters.search}
+            onChange={(v) => setFilters({ ...filters, search: v })}
+            placeholder={tr('Search name, national ID, mobile, specialty, university…', 'ابحث بالاسم أو الرقم القومي أو الهاتف أو التخصص أو الجامعة…')}
+          />
+          <div className="flex items-center gap-2">
+            <select
+              value={filters.sortBy || 'recently_added'}
+              onChange={(e) => setFilters({ ...filters, sortBy: e.target.value as any })}
+              className="input min-w-0 flex-1 sm:w-48 sm:flex-none"
+              aria-label={tr('Sort', 'ترتيب')}
             >
-              <Users className="w-3.5 h-3.5 text-indigo-500" />
-              <span>{language === 'ar' ? 'الكل' : 'All'}</span>
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-200 dark:bg-gray-500 text-gray-700 dark:text-gray-200">
-                {stats.total}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFilters(prev => ({ ...prev, dutyStatus: 'active_duty', employmentStatus: prev.employmentStatus === 'إجازة' ? 'all' : prev.employmentStatus }))}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                filters.dutyStatus === 'active_duty'
-                  ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/30'
-                  : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>{t('activeWorkforce')}</span>
-              <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${filters.dutyStatus === 'active_duty' ? 'bg-emerald-700 text-white' : 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300'}`}>
-                {stats.activeDuty}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFilters(prev => ({ ...prev, dutyStatus: 'on_leave', employmentStatus: 'all' }))}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                filters.dutyStatus === 'on_leave' || filters.employmentStatus === 'إجازة'
-                  ? 'bg-amber-500 text-white shadow-sm shadow-amber-500/30'
-                  : 'text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40'
-              }`}
-            >
-              <Clock className="w-3.5 h-3.5" />
-              <span>{t('onLeave')}</span>
-              <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${filters.dutyStatus === 'on_leave' || filters.employmentStatus === 'إجازة' ? 'bg-amber-600 text-white' : 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300'}`}>
-                {stats.onLeave}
-              </span>
-            </button>
-          </div>
-
-          {/* Universal Search Input */}
-          <div className="relative flex-1 w-full">
-            <Search className="absolute right-3.5 rtl:right-3.5 rtl:left-auto left-auto top-2.5 sm:top-3 w-4 h-4 sm:w-5 sm:h-5 text-gray-400 pointer-events-none" />
-            <input
-              type="text"
-              value={filters.search}
-              onChange={(e) => setFilters({ ...filters, search: e.target.value })}
-              placeholder={language === 'ar' 
-                ? 'البحث باسم الطبيب، الرقم القومي، الهاتف، التخصص، الجامعة...' 
-                : 'Search by doctor name, national ID, mobile, specialty, university...'}
-              className="w-full pl-3.5 pr-10 rtl:pr-10 rtl:pl-3.5 py-2 sm:py-2.5 rounded-xl border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-700/50 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-indigo-500 focus:bg-white dark:focus:bg-gray-700 transition-all"
-            />
-            {filters.search && (
-              <button
-                onClick={() => setFilters({ ...filters, search: '' })}
-                className="absolute left-3 rtl:left-3 rtl:right-auto top-2.5 sm:top-3 text-gray-400 hover:text-gray-600"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-
-          {/* Filter Toggle & Sort & View Switcher */}
-          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-between lg:justify-end">
-            {/* Sort Selector */}
-            <div className="flex items-center gap-1 bg-gray-50 dark:bg-gray-700/60 p-1 rounded-xl border border-gray-200 dark:border-gray-600 flex-1 sm:flex-initial">
-              <span className="text-[11px] sm:text-xs text-gray-500 dark:text-gray-400 px-1 font-semibold whitespace-nowrap">
-                {language === 'ar' ? 'ترتيب:' : 'Sort:'}
-              </span>
-              <select
-                value={filters.sortBy || 'recently_added'}
-                onChange={(e) => setFilters({ ...filters, sortBy: e.target.value as any })}
-                className="w-full sm:w-auto px-2 py-1.5 rounded-lg border-0 bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-200 text-xs font-semibold focus:ring-1 focus:ring-indigo-500 shadow-sm"
-              >
-                <option value="recently_added">🕒 {language === 'ar' ? 'الأحدث إضافة' : 'Recently Added'}</option>
-                <option value="oldest">⏳ {language === 'ar' ? 'الأقدم إضافة' : 'Oldest First'}</option>
-                <option value="name_asc">🔤 {language === 'ar' ? 'الاسم (أ - ي)' : 'Name (A to Z)'}</option>
-                <option value="name_desc">🔤 {language === 'ar' ? 'الاسم (ي - أ)' : 'Name (Z to A)'}</option>
-                <option value="age_desc">🎂 {language === 'ar' ? 'السن (الأكبر أولاً)' : 'Age (Oldest First)'}</option>
-                <option value="age_asc">👶 {language === 'ar' ? 'السن (الأصغر أولاً)' : 'Age (Youngest First)'}</option>
-                <option value="hire_date_desc">📅 {language === 'ar' ? 'أحدث استلام عمل' : 'Newest Hire Date'}</option>
-                <option value="hire_date_asc">📅 {language === 'ar' ? 'أقدم استلام عمل' : 'Oldest Hire Date'}</option>
-                <option value="grad_date_desc">🎓 {language === 'ar' ? 'أحدث تخرج' : 'Newest Graduation'}</option>
-                <option value="grad_date_asc">🎓 {language === 'ar' ? 'أقدم تخرج' : 'Oldest Graduation'}</option>
-              </select>
-            </div>
-
+              <option value="recently_added">{tr('Recently added', 'الأحدث إضافة')}</option>
+              <option value="oldest">{tr('Oldest first', 'الأقدم إضافة')}</option>
+              <option value="name_asc">{tr('Name (A–Z)', 'الاسم (أ - ي)')}</option>
+              <option value="name_desc">{tr('Name (Z–A)', 'الاسم (ي - أ)')}</option>
+              <option value="age_desc">{tr('Age (oldest first)', 'السن (الأكبر أولاً)')}</option>
+              <option value="age_asc">{tr('Age (youngest first)', 'السن (الأصغر أولاً)')}</option>
+              <option value="hire_date_desc">{tr('Newest hire date', 'أحدث استلام عمل')}</option>
+              <option value="hire_date_asc">{tr('Oldest hire date', 'أقدم استلام عمل')}</option>
+              <option value="grad_date_desc">{tr('Newest graduation', 'أحدث تخرج')}</option>
+              <option value="grad_date_asc">{tr('Oldest graduation', 'أقدم تخرج')}</option>
+            </select>
             <button
               onClick={() => setShowAdvancedFilters(!showAdvancedFilters)}
-              className={`px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 sm:gap-2 border transition-all ${
-                showAdvancedFilters || activeFiltersCount > 0
-                  ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300'
-                  : 'bg-white dark:bg-gray-700 border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50'
-              }`}
+              className={`btn btn-secondary ${showAdvancedFilters ? 'border-brand-400 text-brand-700 dark:text-brand-300' : ''}`}
+              aria-expanded={showAdvancedFilters}
             >
-              <Filter className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              <span>{t('filter')}</span>
-              {activeFiltersCount > 0 && (
-                <span className="w-4 h-4 sm:w-5 sm:h-5 rounded-full bg-indigo-600 text-white text-[10px] sm:text-xs flex items-center justify-center font-bold">
-                  {activeFiltersCount}
-                </span>
-              )}
+              <Filter className="h-4 w-4" />
+              {t('Filters')}
+              {activeFiltersCount > 0 && <CountDot value={activeFiltersCount} />}
             </button>
-
-            {/* Grid / Table Toggle */}
-            <div className="flex items-center bg-gray-100 dark:bg-gray-700 p-1 rounded-xl">
+            <div className="hidden items-center rounded-lg bg-gray-100 p-1 dark:bg-gray-800 lg:flex">
               <button
                 onClick={() => setViewMode('table')}
-                className={`p-1.5 rounded-lg transition-colors ${
-                  viewMode === 'table' ? 'bg-white dark:bg-gray-600 text-indigo-600 dark:text-indigo-300 shadow-sm' : 'text-gray-500'
-                }`}
-                title="Table view"
+                className={`rounded-md p-1.5 ${viewMode === 'table' ? 'bg-white text-brand-700 shadow-sm dark:bg-gray-700 dark:text-brand-300' : 'text-gray-500'}`}
+                title={tr('Table view', 'عرض جدول')}
+                aria-pressed={viewMode === 'table'}
               >
-                <List className="w-4 h-4" />
+                <List className="h-4 w-4" />
               </button>
               <button
                 onClick={() => setViewMode('cards')}
-                className={`p-1.5 rounded-lg transition-colors ${
-                  viewMode === 'cards' ? 'bg-white dark:bg-gray-600 text-indigo-600 dark:text-indigo-300 shadow-sm' : 'text-gray-500'
-                }`}
-                title="Cards view"
+                className={`rounded-md p-1.5 ${viewMode === 'cards' ? 'bg-white text-brand-700 shadow-sm dark:bg-gray-700 dark:text-brand-300' : 'text-gray-500'}`}
+                title={tr('Card view', 'عرض بطاقات')}
+                aria-pressed={viewMode === 'cards'}
               >
-                <LayoutGrid className="w-4 h-4" />
+                <LayoutGrid className="h-4 w-4" />
               </button>
             </div>
           </div>
         </div>
 
-        {/* Expandable Advanced Structured Filters */}
+        {/* Advanced filters */}
         {showAdvancedFilters && (
-          <div className="pt-3 border-t border-gray-200 dark:border-gray-700 space-y-4 animate-in fade-in duration-150">
+          <div className="card space-y-4 p-4 animate-fade-in">
             
             {/* Section 1: Employment & Workforce Status */}
             <div>
@@ -965,17 +755,17 @@ export function DoctorsPage() {
                 <Briefcase className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                 <span>{language === 'ar' ? 'الحالة الوظيفية والتواجد بالعمل' : 'Employment & Duty Status'}</span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
                 
                 {/* Filter by Workforce / Duty Status */}
                 <div>
-                  <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                  <label className="label">
                     {t('dutyStatus')}
                   </label>
                   <select
                     value={filters.dutyStatus || 'all'}
                     onChange={(e) => setFilters({ ...filters, dutyStatus: e.target.value as any })}
-                    className="w-full px-2.5 py-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-xs text-gray-900 dark:text-white font-medium"
+                    className="input"
                   >
                     <option value="all">{t('allDutyStatuses')}</option>
                     <option value="active_duty">🟢 {t('activeDutyOnly')}</option>
@@ -985,13 +775,13 @@ export function DoctorsPage() {
 
                 {/* Filter by Employment Status */}
                 <div>
-                  <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                  <label className="label">
                     {t('filterByStatus')}
                   </label>
                   <select
                     value={filters.employmentStatus}
                     onChange={(e) => setFilters({ ...filters, employmentStatus: e.target.value })}
-                    className="w-full px-2.5 py-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-xs text-gray-900 dark:text-white font-medium"
+                    className="input"
                   >
                     <option value="all">{t('allStatuses')}</option>
                     <option value="قوة أساسية">قوة أساسية</option>
@@ -1008,13 +798,13 @@ export function DoctorsPage() {
 
                 {/* Filter by Administrative Role */}
                 <div>
-                  <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                  <label className="label">
                     {t('filterByAdministrative')}
                   </label>
                   <select
                     value={filters.administrativeDuty}
                     onChange={(e) => setFilters({ ...filters, administrativeDuty: e.target.value })}
-                    className="w-full px-2.5 py-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-xs text-gray-900 dark:text-white font-medium"
+                    className="input"
                   >
                     <option value="all">{t('allAdministrative')}</option>
                     <option value="has_admin">{t('hasAdminWorkAll')}</option>
@@ -1027,13 +817,13 @@ export function DoctorsPage() {
 
                 {/* Filter by Promotion / Professional Rank */}
                 <div>
-                  <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                  <label className="label">
                     {language === 'ar' ? 'الدرجة المهنية' : 'Professional Rank'}
                   </label>
                   <select
                     value={filters.promotionType || 'all'}
                     onChange={(e) => setFilters({ ...filters, promotionType: e.target.value })}
-                    className="w-full px-2.5 py-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-xs text-gray-900 dark:text-white"
+                    className="input"
                   >
                     <option value="all">{language === 'ar' ? 'كافة الدرجات المهنية' : 'All Ranks'}</option>
                     <option value="طبيب مقيم">طبيب مقيم</option>
@@ -1047,13 +837,13 @@ export function DoctorsPage() {
 
                 {/* Filter by Financial Grade */}
                 <div>
-                  <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                  <label className="label">
                     {language === 'ar' ? 'الدرجة المالية' : 'Financial Grade'}
                   </label>
                   <select
                     value={filters.financialGrade || 'all'}
                     onChange={(e) => setFilters({ ...filters, financialGrade: e.target.value })}
-                    className="w-full px-2.5 py-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-xs text-gray-900 dark:text-white"
+                    className="input"
                   >
                     <option value="all">{language === 'ar' ? 'كافة الدرجات المالية' : 'All Financial Grades'}</option>
                     <option value="الدرجة الثالثة">الدرجة الثالثة</option>
@@ -1067,13 +857,13 @@ export function DoctorsPage() {
 
                 {/* Filter by Confirmation Status */}
                 <div>
-                  <label className="block text-[11px] font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                  <label className="label">
                     {t('filterByConfirmation')}
                   </label>
                   <select
                     value={filters.confirmationStatus || 'all'}
                     onChange={(e) => setFilters({ ...filters, confirmationStatus: e.target.value as any })}
-                    className="w-full px-2.5 py-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 text-xs text-gray-900 dark:text-white font-medium"
+                    className="input"
                   >
                     <option value="all">{t('allConfirmationStatuses')}</option>
                     <option value="confirmed">✅ {t('onlyConfirmed')}</option>
@@ -1110,17 +900,17 @@ export function DoctorsPage() {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
                 
                 {/* 1. Certificate / Degree Type */}
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     {t('filterByType')}
                   </label>
                   <select
                     value={filters.certificateType}
                     onChange={(e) => setFilters({ ...filters, certificateType: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-gray-800 text-xs text-gray-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500 shadow-sm"
+                    className="input"
                   >
                     <option value="all">{t('allTypes')}</option>
                     <option value="ماجستير">🎓 ماجستير (Master's)</option>
@@ -1141,7 +931,7 @@ export function DoctorsPage() {
                 {/* 2. Certificate Specialty / Title (Preloaded & Searchable with Datalist) */}
                 <div className="relative">
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300">
+                    <label className="label mb-0">
                       {t('filterBySpecialty')}
                     </label>
                     {specialtiesData.enteredCount > 0 && (
@@ -1160,13 +950,13 @@ export function DoctorsPage() {
                       placeholder={filters.certificateType !== 'all' 
                         ? (language === 'ar' ? `اختر تخصص ${filters.certificateType}...` : `Select ${filters.certificateType} specialty...`)
                         : t('selectOrTypeSpecialty')}
-                      className="w-full pl-8 pr-3 rtl:pr-3 rtl:pl-8 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-gray-800 text-xs text-gray-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500 shadow-sm"
+                      className="input"
                     />
                     {filters.certificateTitle && (
                       <button
                         type="button"
                         onClick={() => setFilters({ ...filters, certificateTitle: '' })}
-                        className="absolute left-2.5 rtl:left-2.5 rtl:right-auto top-2.5 text-gray-400 hover:text-gray-600"
+                        className="absolute start-2.5 top-2.5 text-gray-400 hover:text-gray-600"
                         title={language === 'ar' ? 'مسح التخصص' : 'Clear specialty'}
                       >
                         <X className="w-3.5 h-3.5" />
@@ -1191,13 +981,13 @@ export function DoctorsPage() {
 
                 {/* 3. Certificate Status (Obtained / In Progress) */}
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     {t('filterByCertStatus')}
                   </label>
                   <select
                     value={filters.certificateStatus}
                     onChange={(e) => setFilters({ ...filters, certificateStatus: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-gray-800 text-xs text-gray-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500 shadow-sm"
+                    className="input"
                   >
                     <option value="all">{language === 'ar' ? 'كافة حالات الشهادات' : 'All Degree Statuses'}</option>
                     <option value="obtained">✅ {t('obtained')}</option>
@@ -1207,13 +997,13 @@ export function DoctorsPage() {
 
                 {/* 4. University */}
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     {t('filterByUniversity')}
                   </label>
                   <select
                     value={filters.university}
                     onChange={(e) => setFilters({ ...filters, university: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-gray-800 text-xs text-gray-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500 shadow-sm"
+                    className="input"
                   >
                     <option value="all">{t('allUniversities')}</option>
                     {universities.map((u) => (
@@ -1224,14 +1014,14 @@ export function DoctorsPage() {
 
                 {/* 5. Obtained Year & Reset Actions */}
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     {t('filterByYear')}
                   </label>
-                  <div className="flex items-center space-x-2 rtl:space-x-reverse">
+                  <div className="flex items-center gap-2">
                     <select
                       value={filters.obtainedYear}
                       onChange={(e) => setFilters({ ...filters, obtainedYear: e.target.value })}
-                      className="flex-1 px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-gray-800 text-xs text-gray-900 dark:text-white font-medium focus:ring-2 focus:ring-indigo-500 shadow-sm"
+                      className="input flex-1"
                     >
                       <option value="all">{t('allYears')}</option>
                       {availableYears.map((yr) => (
@@ -1269,12 +1059,9 @@ export function DoctorsPage() {
 
       {/* Main Content: Table or Cards */}
       {loading ? (
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-16 border border-gray-200 dark:border-gray-700 flex flex-col items-center justify-center space-y-3">
-          <RefreshCw className="w-8 h-8 text-indigo-600 animate-spin" />
-          <p className="text-sm font-semibold text-gray-500">{t('loading')}</p>
-        </div>
+        <div className="card"><TableSkeleton /></div>
       ) : filteredDoctors.length === 0 ? (
-        <div className="bg-white dark:bg-gray-800 rounded-2xl p-16 border border-gray-200 dark:border-gray-700 text-center space-y-3">
+        <div className="card space-y-3 p-12 text-center">
           <Users className="w-12 h-12 text-gray-400 mx-auto" />
           <h3 className="text-lg font-bold text-gray-900 dark:text-white">
             {language === 'ar' ? 'لم يتم العثور على أطباء' : 'No doctors found'}
@@ -1286,17 +1073,18 @@ export function DoctorsPage() {
           </p>
           <button
             onClick={() => setIsAddDoctorOpen(true)}
-            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 shadow-md shadow-indigo-600/20"
+            className="btn btn-primary btn-sm inline-flex"
           >
             <UserPlus className="w-4 h-4" />
             <span>{t('addDoctor')}</span>
           </button>
         </div>
-      ) : viewMode === 'table' ? (
-        /* TABLE VIEW */
-        <div className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden">
+      ) : (
+        <>
+        {viewMode === 'table' && (
+        <div className="card hidden overflow-hidden lg:block">
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-right rtl:text-right ltr:text-left">
+            <table className="data-table">
               <thead className="bg-slate-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
                 <tr>
                   <th className="px-3 py-4 text-center w-12" title={t('confirmedStatus')}>
@@ -1310,7 +1098,7 @@ export function DoctorsPage() {
                   <th className="px-6 py-4 text-center">{t('actions')}</th>
                 </tr>
               </thead>
-              <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700 text-sm">
+              <tbody>
                 {filteredDoctors.map((doc) => {
                   const currentStatus = doc.current_status?.status_type || 'قوة أساسية';
                   return (
@@ -1324,7 +1112,7 @@ export function DoctorsPage() {
                     >
                       {/* Confirmation Checkbox Column */}
                       <td
-                        className="px-3 py-4 whitespace-nowrap text-center"
+                        className="text-center"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button
@@ -1342,7 +1130,7 @@ export function DoctorsPage() {
                       </td>
 
                       {/* Name & Initial Avatar */}
-                      <td className="px-6 py-4 whitespace-nowrap">
+                      <td>
                         <div className="flex items-center space-x-3 rtl:space-x-reverse">
                           <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-blue-600 flex items-center justify-center text-white font-bold text-base shadow-sm shrink-0">
                             {doc.name.charAt(0)}
@@ -1381,7 +1169,7 @@ export function DoctorsPage() {
                       </td>
 
                       {/* National ID & Phone */}
-                      <td className="px-6 py-4 whitespace-nowrap">
+                      <td>
                         <div className="font-mono text-xs font-bold text-gray-800 dark:text-gray-200">
                           {doc.national_id && doc.national_id !== 'null' && doc.national_id !== 'undefined' ? (
                             doc.national_id
@@ -1400,7 +1188,7 @@ export function DoctorsPage() {
                       </td>
 
                       {/* Current Employment Status & Admin Duty */}
-                      <td className="px-6 py-4 whitespace-nowrap">
+                      <td>
                         <div className="flex flex-col gap-1 items-start">
                           <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold border ${getStatusBadgeColor(currentStatus)}`}>
                             {currentStatus}
@@ -1424,7 +1212,7 @@ export function DoctorsPage() {
                       </td>
 
                       {/* Certificates Badges */}
-                      <td className="px-6 py-4 max-w-xs">
+                      <td className="max-w-xs">
                         {doc.certificates && doc.certificates.length > 0 ? (
                           <div className="flex flex-wrap gap-1.5">
                             {doc.certificates.slice(0, 2).map((c) => {
@@ -1439,7 +1227,7 @@ export function DoctorsPage() {
                                   }`}
                                   title={getCertificateSummary(c, language)}
                                 >
-                                  <Award className="w-3 h-3 mr-1 rtl:mr-0 rtl:ml-1" />
+                                  <Award className="w-3 h-3 me-1" />
                                   <span>{c.certificate_type} - {c.certificate_title}</span>
                                 </span>
                               );
@@ -1458,13 +1246,13 @@ export function DoctorsPage() {
                       </td>
 
                       {/* Hire Date */}
-                      <td className="px-6 py-4 whitespace-nowrap text-xs text-gray-600 dark:text-gray-300 font-medium">
+                      <td className="font-medium">
                         {formatDate(doc.hire_date, language)}
                       </td>
 
                       {/* Actions */}
                       <td
-                        className="px-6 py-4 whitespace-nowrap text-center text-sm font-medium"
+                        className="text-center font-medium"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="flex items-center justify-center space-x-1.5 rtl:space-x-reverse">
@@ -1503,9 +1291,9 @@ export function DoctorsPage() {
             </table>
           </div>
         </div>
-      ) : (
-        /* CARDS GRID VIEW */
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+        )}
+        {/* Cards (always below lg; at lg and up only in card view) */}
+        <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 ${viewMode === 'table' ? 'lg:hidden' : ''}`}>
           {filteredDoctors.map((doc) => {
             const currentStatus = doc.current_status?.status_type || 'قوة أساسية';
             return (
@@ -1515,7 +1303,7 @@ export function DoctorsPage() {
                   setSelectedDoctorId(doc.id);
                   setIsDetailsOpen(true);
                 }}
-                className="bg-white dark:bg-gray-800 p-5 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-sm hover:shadow-md transition-all cursor-pointer flex flex-col justify-between space-y-4"
+                className="card p-5 cursor-pointer flex flex-col justify-between space-y-4"
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
@@ -1676,6 +1464,7 @@ export function DoctorsPage() {
             );
           })}
         </div>
+        </>
       )}
 
       {/* Add New Doctor Modal */}

@@ -1,11 +1,25 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
-  Stethoscope, Award, GraduationCap, Briefcase, Building,
-  Calendar, Phone, CreditCard, MapPin, User, Plus, Trash2,
-  CheckCircle2, Sparkles, AlertCircle, ArrowRight, ArrowLeft,
-  ChevronDown, ChevronUp, ShieldCheck, HeartPulse, Send,
-  FileCheck, BookOpen, Layers, Check, ExternalLink, HelpCircle
+  Stethoscope,
+  Award,
+  GraduationCap,
+  Briefcase,
+  CreditCard,
+  User,
+  Plus,
+  Trash2,
+  CheckCircle2,
+  Sparkles,
+  AlertCircle,
+  ArrowRight,
+  ArrowLeft,
+  ShieldCheck,
+  Send,
+  FileCheck,
+  BookOpen,
+  Check,
+  Clock
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import type { EmploymentStatusType, University, CertificateType } from '../types';
@@ -19,13 +33,11 @@ import {
   DEFAULT_ADDRESS_SUGGESTIONS,
   fetchHistoricalSuggestions
 } from '../utils/suggestionUtils';
-import {
-  extractBirthDateFromNationalId,
-  calculateAge,
-  formatDate
-} from '../utils/doctorUtils';
-import { decodeOrgToken, verifyOrgToken } from '../utils/tokenUtils';
+import { extractBirthDateFromNationalId, calculateAge } from '../utils/doctorUtils';
+import { InvalidLinkScreen } from '../components/common/InvalidLinkScreen';
+import { verifyOrgToken } from '../utils/tokenUtils';
 import { cleanPhoneNumber, isValid11DigitPhone } from '../utils/phoneUtils';
+import { toLocalISODate } from '../lib/dates';
 import { FlexibleDateInput } from '../components/common/FlexibleDateInput';
 import Swal from 'sweetalert2';
 
@@ -64,6 +76,7 @@ export function DoctorRegistrationPage() {
   // Loading & submission state
   const [submitting, setSubmitting] = useState(false);
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
+  const [failedSections, setFailedSections] = useState<string[]>([]);
   const [submittedDoctorName, setSubmittedDoctorName] = useState('');
 
   // Suggestions state
@@ -296,7 +309,19 @@ export function DoctorRegistrationPage() {
   // Handle Form Submission
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!orgFromUrl) {
+      Swal.fire({
+        icon: 'error',
+        title: 'رابط غير صالح',
+        text: 'هذا الرابط لا يحتوي على بيانات الجهة. يرجى طلب رابط تسجيل جديد من الإدارة.'
+      });
+      return;
+    }
     if (!validateAll()) return;
+
+    // Parts of the registration that could not be saved; shown on the success screen.
+    const failedParts: string[] = [];
+    const today = toLocalISODate();
 
     try {
       setSubmitting(true);
@@ -304,15 +329,16 @@ export function DoctorRegistrationPage() {
       // 1. Insert Doctor Record
       const doctorPayload = {
         name: name.trim(),
-        national_id: nationalId.trim() || null,
+        // Store digits only (Arabic-Indic digits converted), so search and duplicate checks work.
+        national_id: cleanPhoneNumber(nationalId) || null,
         birth_date: birthDate || autoExtractedBirthDate || null,
-        phone: phone.trim() || null,
+        phone: cleanPhoneNumber(phone) || null,
         address: address.trim() || null,
         hire_date: hireDate || null,
         graduation_date: graduationDate || null,
         notes: notes.trim() || null,
         is_confirmed: false, // Explicitly marked as unconfirmed for admin review
-        organization_id: orgFromUrl || null
+        organization_id: orgFromUrl
       };
 
       const { data: doctorData, error: doctorError } = await supabase
@@ -321,14 +347,24 @@ export function DoctorRegistrationPage() {
         .select()
         .single();
 
-      if (doctorError) throw doctorError;
+      if (doctorError) {
+        if (doctorError.code === '23505') {
+          Swal.fire({
+            icon: 'warning',
+            title: 'الرقم القومي مسجل مسبقاً',
+            text: 'يوجد طبيب مسجل بنفس الرقم القومي. إذا كانت هذه بياناتك فتواصل مع الإدارة لتحديثها.'
+          });
+          return;
+        }
+        throw doctorError;
+      }
       const newDoctorId = doctorData.id;
 
       // 2. Insert Employment History
       if (statusType) {
         const empPayload = {
           doctor_id: newDoctorId,
-          organization_id: orgFromUrl || null,
+          organization_id: orgFromUrl,
           status_type: statusType,
           deputation_direction:
             statusType === 'انتداب' || statusType === 'ندب' ? deputationDirection || null : null,
@@ -338,7 +374,7 @@ export function DoctorRegistrationPage() {
           administrative_scope: hasAdminDuty ? adminScope : null,
           administrative_role: hasAdminDuty ? adminRole.trim() || null : null,
           administrative_facility: hasAdminDuty ? adminFacility.trim() || null : null,
-          start_date: employmentStartDate || new Date().toISOString().split('T')[0],
+          start_date: employmentStartDate || today,
           notes: employmentNotes.trim() || null
         };
 
@@ -346,14 +382,14 @@ export function DoctorRegistrationPage() {
           .from('doctor_employment_history')
           .insert([empPayload]);
 
-        if (empError) console.error('Error inserting employment history:', empError);
+        if (empError) { console.error('Error inserting employment history:', empError); failedParts.push('الحالة الوظيفية'); }
       }
 
       // 3. Insert Certificates
       if (certificates.length > 0) {
         const certsPayload = certificates.map((c) => ({
           doctor_id: newDoctorId,
-          organization_id: orgFromUrl || null,
+          organization_id: orgFromUrl,
           certificate_type: c.certificate_type,
           certificate_title: c.certificate_title.trim(),
           university_name: c.university_name.trim(),
@@ -369,16 +405,16 @@ export function DoctorRegistrationPage() {
           .from('doctor_certificates')
           .insert(certsPayload);
 
-        if (certsError) console.error('Error inserting certificates:', certsError);
+        if (certsError) { console.error('Error inserting certificates:', certsError); failedParts.push('الشهادات العلمية'); }
       }
 
       // 4. Insert Financial Grade if entered
       if (financialGrade.trim()) {
         const finPayload = {
           doctor_id: newDoctorId,
-          organization_id: orgFromUrl || null,
+          organization_id: orgFromUrl,
           financial_grade: financialGrade.trim(),
-          start_date: financialGradeStartDate || new Date().toISOString().split('T')[0],
+          start_date: financialGradeStartDate || today,
           notes: null
         };
 
@@ -386,7 +422,7 @@ export function DoctorRegistrationPage() {
           .from('doctor_financial_grades')
           .insert([finPayload]);
 
-        if (finError) console.error('Error inserting financial grade:', finError);
+        if (finError) { console.error('Error inserting financial grade:', finError); failedParts.push('الدرجة المالية'); }
       }
 
       // 5. Insert Promotions if entered
@@ -395,9 +431,9 @@ export function DoctorRegistrationPage() {
           .filter((p) => p.promotion_type.trim())
           .map((p) => ({
             doctor_id: newDoctorId,
-            organization_id: orgFromUrl || null,
+            organization_id: orgFromUrl,
             promotion_type: p.promotion_type.trim(),
-            promotion_date: p.promotion_date || new Date().toISOString().split('T')[0],
+            promotion_date: p.promotion_date || today,
             notes: p.notes.trim() || null
           }));
 
@@ -406,11 +442,12 @@ export function DoctorRegistrationPage() {
             .from('doctor_promotions')
             .insert(promsPayload);
 
-          if (promsError) console.error('Error inserting promotions:', promsError);
+          if (promsError) { console.error('Error inserting promotions:', promsError); failedParts.push('الترقيات'); }
         }
       }
 
       setSubmittedDoctorName(name.trim());
+      setFailedSections(failedParts);
       setSubmittedSuccess(true);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err: any) {
@@ -425,11 +462,16 @@ export function DoctorRegistrationPage() {
     }
   };
 
+  // NO ORGANIZATION IN THE LINK
+  if (!isLinkExpired && !orgFromUrl) {
+    return <InvalidLinkScreen />;
+  }
+
   // LINK EXPIRED SCREEN
   if (isLinkExpired) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-rose-50 via-slate-50 to-gray-100 dark:from-gray-900 dark:via-gray-900 dark:to-gray-800 flex items-center justify-center p-4" dir="rtl">
-        <div className="max-w-lg w-full bg-white dark:bg-gray-800 rounded-3xl shadow-2xl border border-rose-200 dark:border-rose-900/40 p-8 text-center space-y-5 animate-fadeIn">
+        <div className="card max-w-lg w-full border-rose-200 dark:border-rose-900/40 p-8 text-center space-y-5 animate-fadeIn">
           <div className="w-20 h-20 bg-rose-100 dark:bg-rose-950/80 rounded-full flex items-center justify-center mx-auto text-rose-600 dark:text-rose-400 ring-8 ring-rose-50 dark:ring-rose-900/30">
             <Clock className="w-10 h-10 stroke-[2.5]" />
           </div>
@@ -459,7 +501,7 @@ export function DoctorRegistrationPage() {
   if (submittedSuccess) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-teal-50 via-sky-50 to-blue-50 dark:from-gray-900 dark:via-gray-900 dark:to-gray-800 flex items-center justify-center p-4" dir="rtl">
-        <div className="max-w-xl w-full bg-white dark:bg-gray-800 rounded-3xl shadow-2xl border border-teal-100 dark:border-gray-700 p-8 text-center space-y-6 animate-fadeIn">
+        <div className="card max-w-xl w-full border-teal-100 p-8 text-center space-y-6 animate-fadeIn">
           <div className="w-20 h-20 bg-emerald-100 dark:bg-emerald-950/80 rounded-full flex items-center justify-center mx-auto text-emerald-600 dark:text-emerald-400 ring-8 ring-emerald-50 dark:ring-emerald-900/30">
             <CheckCircle2 className="w-12 h-12 stroke-[2.5]" />
           </div>
@@ -476,6 +518,12 @@ export function DoctorRegistrationPage() {
               تم تسجيل وتوثيق بياناتكم ومؤهلاتكم العلمية بنجاح. سيتم مراجعة البيانات واعتمادها من قبل إدارة المستشفى والعيادات.
             </p>
           </div>
+
+          {failedSections.length > 0 && (
+            <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-start text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+              تم حفظ بياناتك الأساسية، لكن تعذر حفظ: <strong>{failedSections.join('، ')}</strong>. يرجى إبلاغ الإدارة لإكمالها.
+            </div>
+          )}
 
           {/* Summary Box */}
           <div className="p-4 bg-gray-50 dark:bg-gray-900/60 rounded-2xl border border-gray-100 dark:border-gray-700 text-start space-y-2 text-xs text-gray-700 dark:text-gray-300">
@@ -524,7 +572,7 @@ export function DoctorRegistrationPage() {
                 ]);
                 setActiveStep(1);
               }}
-              className="inline-flex items-center gap-2 px-6 py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-bold text-xs shadow-md shadow-teal-600/20 active:scale-95 transition-all"
+              className="btn btn-primary btn-sm inline-flex"
             >
               <span>تسجيل استمارة جديدة</span>
             </button>
@@ -539,9 +587,9 @@ export function DoctorRegistrationPage() {
       {/* Container */}
       <div className="max-w-4xl mx-auto space-y-6">
         {/* Brand Header */}
-        <div className="bg-white dark:bg-gray-900 rounded-3xl shadow-sm border border-slate-200/80 dark:border-gray-800 p-6 sm:p-8 relative overflow-hidden">
-          <div className="absolute -top-12 -left-12 w-48 h-48 bg-teal-500/10 rounded-full blur-3xl pointer-events-none" />
-          <div className="absolute -bottom-12 -right-12 w-48 h-48 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="card border-slate-200/80 dark:border-gray-800 p-6 sm:p-8 relative overflow-hidden">
+          <div className="absolute -top-12 -start-12 w-48 h-48 bg-teal-500/10 rounded-full blur-3xl pointer-events-none" />
+          <div className="absolute -bottom-12 -end-12 w-48 h-48 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
 
           <div className="relative flex flex-col sm:flex-row items-center sm:items-start gap-5 text-center sm:text-start">
             <div className="p-4 bg-gradient-to-br from-teal-600 to-cyan-700 text-white rounded-2xl shadow-lg shadow-teal-600/20 shrink-0">
@@ -655,7 +703,7 @@ export function DoctorRegistrationPage() {
         <form onSubmit={handleSubmit} className="space-y-6">
           {/* STEP 1: PERSONAL DETAILS */}
           {activeStep === 1 && (
-            <div className="bg-white dark:bg-gray-900 rounded-3xl shadow-sm border border-slate-200/80 dark:border-gray-800 p-6 sm:p-8 space-y-6 animate-fadeIn">
+            <div className="card border-slate-200/80 dark:border-gray-800 p-6 sm:p-8 space-y-6 animate-fadeIn">
               <div className="flex items-center gap-3 pb-4 border-b border-gray-100 dark:border-gray-800">
                 <div className="p-2 bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300 rounded-xl">
                   <User className="w-5 h-5" />
@@ -688,7 +736,7 @@ export function DoctorRegistrationPage() {
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="مثال: د. محمد أحمد محمود إبراهيم"
-                      className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:ring-2 focus:ring-teal-500 focus:border-transparent outline-none transition-all"
+                      className="input"
                     />
                   </div>
                   <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
@@ -714,7 +762,7 @@ export function DoctorRegistrationPage() {
                       value={nationalId}
                       onChange={(e) => setNationalId(e.target.value.replace(/\D/g, ''))}
                       placeholder="29XXXXXXXXXXXX"
-                      className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-mono text-gray-900 dark:text-white placeholder-gray-400 focus:ring-2 focus:ring-teal-500 focus:border-transparent outline-none transition-all"
+                      className="input font-mono"
                     />
                   </div>
                   {autoExtractedBirthDate && (
@@ -743,7 +791,7 @@ export function DoctorRegistrationPage() {
                       value={phone}
                       onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))}
                       placeholder="01012345678"
-                      className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-mono text-gray-900 dark:text-white placeholder-gray-400 focus:ring-2 focus:ring-teal-500 focus:border-transparent outline-none transition-all"
+                      className="input font-mono"
                     />
                   </div>
                   <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
@@ -765,7 +813,7 @@ export function DoctorRegistrationPage() {
                     type="date"
                     value={birthDate}
                     onChange={(e) => setBirthDate(e.target.value)}
-                    className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-teal-500 focus:border-transparent outline-none transition-all"
+                    className="input"
                   />
                 </div>
 
@@ -780,7 +828,7 @@ export function DoctorRegistrationPage() {
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder="المدينة، المحافظة"
-                    className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-teal-500 focus:border-transparent outline-none transition-all"
+                    className="input"
                   />
                   <datalist id="address-suggestions-list">
                     {addressSuggestions.map((addr, idx) => (
@@ -821,7 +869,7 @@ export function DoctorRegistrationPage() {
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                     placeholder="أي بيانات أو ملاحظات إضافية ترغب في إضافتها..."
-                    className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm text-gray-900 dark:text-white placeholder-gray-400 focus:ring-2 focus:ring-teal-500 focus:border-transparent outline-none transition-all"
+                    className="input"
                   />
                 </div>
               </div>
@@ -833,7 +881,7 @@ export function DoctorRegistrationPage() {
                   onClick={() => {
                     if (validateStep1()) setActiveStep(2);
                   }}
-                  className="inline-flex items-center gap-2 px-6 py-3 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-bold text-sm shadow-md shadow-teal-600/20 active:scale-95 transition-all"
+                  className="btn btn-primary inline-flex"
                 >
                   <span>التالي: الموقف الوظيفي</span>
                   <ArrowLeft className="w-4 h-4" />
@@ -844,7 +892,7 @@ export function DoctorRegistrationPage() {
 
           {/* STEP 2: EMPLOYMENT STATUS */}
           {activeStep === 2 && (
-            <div className="bg-white dark:bg-gray-900 rounded-3xl shadow-sm border border-slate-200/80 dark:border-gray-800 p-6 sm:p-8 space-y-6 animate-fadeIn">
+            <div className="card border-slate-200/80 dark:border-gray-800 p-6 sm:p-8 space-y-6 animate-fadeIn">
               <div className="flex items-center gap-3 pb-4 border-b border-gray-100 dark:border-gray-800">
                 <div className="p-2 bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300 rounded-xl">
                   <Briefcase className="w-5 h-5" />
@@ -864,7 +912,7 @@ export function DoctorRegistrationPage() {
                   <select
                     value={statusType}
                     onChange={(e) => setStatusType(e.target.value)}
-                    className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-teal-500 focus:border-transparent outline-none transition-all"
+                    className="input"
                   >
                     <option value="قوة أساسية">قوة أساسية (على رأس العمل)</option>
                     <option value="انتداب">انتداب</option>
@@ -885,7 +933,7 @@ export function DoctorRegistrationPage() {
                     type="date"
                     value={employmentStartDate}
                     onChange={(e) => setEmploymentStartDate(e.target.value)}
-                    className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-teal-500 focus:border-transparent outline-none transition-all"
+                    className="input"
                   />
                 </div>
 
@@ -905,7 +953,7 @@ export function DoctorRegistrationPage() {
                         <select
                           value={deputationDirection}
                           onChange={(e: any) => setDeputationDirection(e.target.value)}
-                          className="w-full px-3.5 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                          className="input text-xs h-8"
                         >
                           <option value="">-- اختر اتجاه الانتداب --</option>
                           <option value="منتدب إلى المستشفى">منتدب إلى المستشفى (قادم من جهة أخرى)</option>
@@ -922,7 +970,7 @@ export function DoctorRegistrationPage() {
                           value={deputationFacility}
                           onChange={(e) => setDeputationFacility(e.target.value)}
                           placeholder="مثال: جامعة أخرى، وزارة الصحة، مستشفى عام"
-                          className="w-full px-3.5 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                          className="input text-xs h-8"
                         />
                       </div>
                     </div>
@@ -952,7 +1000,7 @@ export function DoctorRegistrationPage() {
                         <select
                           value={adminScope}
                           onChange={(e: any) => setAdminScope(e.target.value)}
-                          className="w-full px-3.5 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                          className="input text-xs h-8"
                         >
                           <option value="داخل القسم">داخل القسم العلمي</option>
                           <option value="خارج القسم">خارج القسم (إدارة الكلية/المستشفى)</option>
@@ -969,7 +1017,7 @@ export function DoctorRegistrationPage() {
                           value={adminRole}
                           onChange={(e) => setAdminRole(e.target.value)}
                           placeholder="مثال: رئيس مجلس القسم العلمي"
-                          className="w-full px-3.5 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                          className="input text-xs h-8"
                         />
                         <datalist id="admin-roles-list">
                           {DEFAULT_ADMINISTRATIVE_ROLES.map((r, idx) => (
@@ -988,7 +1036,7 @@ export function DoctorRegistrationPage() {
                           value={adminFacility}
                           onChange={(e) => setAdminFacility(e.target.value)}
                           placeholder="مثال: إدارة المستشفيات الجامعية"
-                          className="w-full px-3.5 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                          className="input text-xs h-8"
                         />
                         <datalist id="admin-facilities-list">
                           {DEFAULT_ADMINISTRATIVE_FACILITIES.map((f, idx) => (
@@ -1009,7 +1057,7 @@ export function DoctorRegistrationPage() {
                     value={employmentNotes}
                     onChange={(e) => setEmploymentNotes(e.target.value)}
                     placeholder="أي تفاصيل خاصة بالموقف الوظيفي..."
-                    className="w-full px-4 py-3 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-sm text-gray-900 dark:text-white outline-none"
+                    className="input"
                   />
                 </div>
               </div>
@@ -1019,7 +1067,7 @@ export function DoctorRegistrationPage() {
                 <button
                   type="button"
                   onClick={() => setActiveStep(1)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl font-bold text-xs transition-colors"
+                  className="btn btn-secondary btn-sm inline-flex"
                 >
                   <ArrowRight className="w-4 h-4" />
                   <span>السابق: البيانات الشخصية</span>
@@ -1028,7 +1076,7 @@ export function DoctorRegistrationPage() {
                 <button
                   type="button"
                   onClick={() => setActiveStep(3)}
-                  className="inline-flex items-center gap-2 px-6 py-3 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-bold text-sm shadow-md shadow-teal-600/20 active:scale-95 transition-all"
+                  className="btn btn-primary inline-flex"
                 >
                   <span>التالي: الشهادات والدرجات العلمية</span>
                   <ArrowLeft className="w-4 h-4" />
@@ -1039,7 +1087,7 @@ export function DoctorRegistrationPage() {
 
           {/* STEP 3: CERTIFICATES & QUALIFICATIONS */}
           {activeStep === 3 && (
-            <div className="bg-white dark:bg-gray-900 rounded-3xl shadow-sm border border-slate-200/80 dark:border-gray-800 p-6 sm:p-8 space-y-6 animate-fadeIn">
+            <div className="card border-slate-200/80 dark:border-gray-800 p-6 sm:p-8 space-y-6 animate-fadeIn">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-gray-100 dark:border-gray-800">
                 <div className="flex items-center gap-3">
                   <div className="p-2 bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300 rounded-xl">
@@ -1103,7 +1151,7 @@ export function DoctorRegistrationPage() {
                           onChange={(e) =>
                             handleUpdateCertificate(cert.id, 'certificate_type', e.target.value)
                           }
-                          className="w-full px-3.5 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                          className="input text-xs h-8"
                         >
                           <option value="بكالوريوس">بكالوريوس</option>
                           <option value="ماجستير">ماجستير</option>
@@ -1131,7 +1179,7 @@ export function DoctorRegistrationPage() {
                             handleUpdateCertificate(cert.id, 'certificate_title', e.target.value)
                           }
                           placeholder="مثال: طب وجراحة الفم والأسنان، علاج الجذور، تقويم الأسنان..."
-                          className="w-full px-3.5 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                          className="input text-xs h-8"
                         />
                       </div>
 
@@ -1149,7 +1197,7 @@ export function DoctorRegistrationPage() {
                             handleUpdateCertificate(cert.id, 'university_name', e.target.value)
                           }
                           placeholder="مثال: جامعة المنصورة، الكلية الملكية للجراحين..."
-                          className="w-full px-3.5 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                          className="input text-xs h-8"
                         />
                       </div>
 
@@ -1165,7 +1213,7 @@ export function DoctorRegistrationPage() {
                             handleUpdateCertificate(cert.id, 'university_country', e.target.value)
                           }
                           placeholder="مثال: مصر، إنجلترا، السعودية"
-                          className="w-full px-3.5 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                          className="input text-xs h-8"
                         />
                       </div>
 
@@ -1228,7 +1276,7 @@ export function DoctorRegistrationPage() {
                               onChange={(e) =>
                                 handleUpdateCertificate(cert.id, 'study_start_date', e.target.value)
                               }
-                              className="w-full px-3.5 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                              className="input text-xs h-8"
                             />
                           </div>
                           <div>
@@ -1241,7 +1289,7 @@ export function DoctorRegistrationPage() {
                               onChange={(e) =>
                                 handleUpdateCertificate(cert.id, 'expected_date', e.target.value)
                               }
-                              className="w-full px-3.5 py-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                              className="input text-xs h-8"
                             />
                           </div>
                         </>
@@ -1269,7 +1317,7 @@ export function DoctorRegistrationPage() {
                 <button
                   type="button"
                   onClick={() => setActiveStep(2)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl font-bold text-xs transition-colors"
+                  className="btn btn-secondary btn-sm inline-flex"
                 >
                   <ArrowRight className="w-4 h-4" />
                   <span>السابق: الموقف الوظيفي</span>
@@ -1278,7 +1326,7 @@ export function DoctorRegistrationPage() {
                 <button
                   type="button"
                   onClick={() => setActiveStep(4)}
-                  className="inline-flex items-center gap-2 px-6 py-3 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-bold text-sm shadow-md shadow-teal-600/20 active:scale-95 transition-all"
+                  className="btn btn-primary inline-flex"
                 >
                   <span>التالي: الدرجة المالية والترقيات</span>
                   <ArrowLeft className="w-4 h-4" />
@@ -1289,7 +1337,7 @@ export function DoctorRegistrationPage() {
 
           {/* STEP 4: FINANCIAL GRADE & PROMOTIONS & SUBMIT */}
           {activeStep === 4 && (
-            <div className="bg-white dark:bg-gray-900 rounded-3xl shadow-sm border border-slate-200/80 dark:border-gray-800 p-6 sm:p-8 space-y-6 animate-fadeIn">
+            <div className="card border-slate-200/80 dark:border-gray-800 p-6 sm:p-8 space-y-6 animate-fadeIn">
               <div className="flex items-center gap-3 pb-4 border-b border-gray-100 dark:border-gray-800">
                 <div className="p-2 bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300 rounded-xl">
                   <Award className="w-5 h-5" />
@@ -1318,7 +1366,7 @@ export function DoctorRegistrationPage() {
                       value={financialGrade}
                       onChange={(e) => setFinancialGrade(e.target.value)}
                       placeholder="مثال: الدرجة الثانية، الدرجة الأولى (أ)..."
-                      className="w-full px-3.5 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                      className="input text-xs h-8"
                     />
                     <datalist id="financial-grades-list">
                       {DEFAULT_FINANCIAL_GRADES.map((g, idx) => (
@@ -1335,7 +1383,7 @@ export function DoctorRegistrationPage() {
                       type="date"
                       value={financialGradeStartDate}
                       onChange={(e) => setFinancialGradeStartDate(e.target.value)}
-                      className="w-full px-3.5 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-900 dark:text-white outline-none"
+                      className="input text-xs h-8"
                     />
                   </div>
                 </div>
@@ -1382,7 +1430,7 @@ export function DoctorRegistrationPage() {
                               handleUpdatePromotion(prom.id, 'promotion_type', e.target.value)
                             }
                             placeholder="مثال: أخصائي، استشاري..."
-                            className="w-full px-3 py-1.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs text-gray-900 dark:text-white outline-none"
+                            className="input text-xs h-8"
                           />
                         </div>
 
@@ -1396,7 +1444,7 @@ export function DoctorRegistrationPage() {
                             onChange={(e) =>
                               handleUpdatePromotion(prom.id, 'promotion_date', e.target.value)
                             }
-                            className="w-full px-3 py-1.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs text-gray-900 dark:text-white outline-none"
+                            className="input text-xs h-8"
                           />
                         </div>
 
@@ -1408,7 +1456,7 @@ export function DoctorRegistrationPage() {
                               handleUpdatePromotion(prom.id, 'notes', e.target.value)
                             }
                             placeholder="ملاحظات..."
-                            className="w-full px-3 py-1.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs text-gray-900 dark:text-white outline-none"
+                            className="input text-xs h-8"
                           />
                           <button
                             type="button"
@@ -1470,7 +1518,7 @@ export function DoctorRegistrationPage() {
                 <button
                   type="button"
                   onClick={() => setActiveStep(3)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl font-bold text-xs transition-colors"
+                  className="btn btn-secondary btn-sm inline-flex"
                 >
                   <ArrowRight className="w-4 h-4" />
                   <span>السابق: الشهادات والدرجات العلمية</span>

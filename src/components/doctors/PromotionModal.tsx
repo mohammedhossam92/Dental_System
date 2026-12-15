@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, TrendingUp, Calendar, Upload, FileText, Loader2 } from 'lucide-react';
+import { X, TrendingUp, Upload, FileText, Loader2 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import type { DoctorPromotion } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
@@ -163,8 +163,8 @@ export function PromotionModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-      <div className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl shadow-2xl w-full max-w-lg max-h-[92dvh] sm:max-h-[92vh] flex flex-col overflow-hidden border border-gray-100 dark:border-gray-700 animate-in fade-in zoom-in-95 duration-200">
+    <div className="modal-overlay">
+      <div className="card sm:rounded-2xl w-full max-w-lg max-h-[92dvh] sm:max-h-[92vh] flex flex-col overflow-hidden border-gray-100 animate-in fade-in zoom-in-95">
         {/* Header */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-b border-gray-200 dark:border-gray-700 bg-gradient-to-r from-purple-50 to-pink-50 dark:from-gray-800 dark:to-gray-800 shrink-0">
           <div className="flex items-center space-x-2.5 rtl:space-x-reverse">
@@ -193,7 +193,7 @@ export function PromotionModal({
             <select
               value={promotionType}
               onChange={(e) => setPromotionType(e.target.value)}
-              className="w-full px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all"
+              className="input text-xs h-8"
             >
               {PROMOTION_TYPES.map((type) => (
                 <option key={type} value={type}>
@@ -230,12 +230,12 @@ export function PromotionModal({
 
           {/* Document Attachment */}
           <div>
-            <label className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+            <label className="label">
               {language === 'ar' ? 'المستند المرفق (قرار الترقية)' : 'Attachment Document'}
             </label>
             <div className="flex items-center space-x-2 sm:space-x-3 rtl:space-x-reverse">
               <label className="flex-1 cursor-pointer flex items-center justify-center px-3.5 sm:px-4 py-2 sm:py-2.5 border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-xl hover:border-purple-500 dark:hover:border-purple-400 bg-gray-50 dark:bg-gray-700/50 hover:bg-purple-50/50 transition-colors">
-                <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4 mr-1.5 rtl:mr-0 rtl:ml-1.5 text-gray-500 shrink-0" />
+                <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4 me-1.5 text-gray-500 shrink-0" />
                 <span className="text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-200 truncate">
                   {uploadingFile ? t('uploading') : (documentName || t('uploadFile'))}
                 </span>
@@ -252,9 +252,9 @@ export function PromotionModal({
                   href={documentUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="px-3 py-2 sm:py-2.5 bg-gray-200 dark:bg-gray-600 hover:bg-gray-300 dark:hover:bg-gray-500 text-gray-800 dark:text-white rounded-xl text-xs font-semibold flex items-center transition-colors shrink-0"
+                  className="btn btn-secondary btn-sm flex"
                 >
-                  <FileText className="w-3.5 h-3.5 mr-1 rtl:mr-0 rtl:ml-1" />
+                  <FileText className="w-3.5 h-3.5" />
                   <span>{t('viewFile')}</span>
                 </a>
               )}
@@ -263,7 +263,7 @@ export function PromotionModal({
 
           {/* Notes */}
           <div>
-            <label className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+            <label className="label">
               {t('notes')}
             </label>
             <textarea
@@ -271,7 +271,7 @@ export function PromotionModal({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder={language === 'ar' ? 'ملاحظات حول الترقية...' : 'Notes...'}
-              className="w-full px-3.5 py-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-purple-500"
+              className="input text-xs"
             />
           </div>
 
@@ -287,7 +287,7 @@ export function PromotionModal({
             <button
               type="submit"
               disabled={loading || uploadingFile}
-              className="px-5 sm:px-6 py-2 sm:py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs sm:text-sm font-semibold flex items-center space-x-1.5 sm:space-x-2 rtl:space-x-reverse shadow-lg shadow-purple-600/30 transition-all disabled:opacity-50"
+              className="btn btn-primary btn-sm flex"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>{promotion ? t('saveChanges') : t('save')}</span>

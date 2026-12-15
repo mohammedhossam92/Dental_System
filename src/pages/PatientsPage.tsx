@@ -3,12 +3,16 @@ import { DentalChartPicker } from '../components/DentalChartPicker';
 import { AuthContext } from '../context/AuthContext';
 import PatientTreatmentsList from '../components/PatientTreatmentsList';
 import EditPatientTreatments from '../components/EditPatientTreatments';
-import { Plus, Search, X, Edit, Trash2, RotateCcw, RotateCw, Filter, Info, ArrowUp, ArrowDown } from 'lucide-react';
+import { Plus, Search, X, Edit, Trash2, RotateCcw, Info, ArrowUp, ArrowDown, ArrowUpDown, CheckCircle2, Columns3, FileText, Play, SlidersHorizontal, Undo2, UserRound } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import type { Patient, Student, Treatment, ToothClass, ClassYear, WorkingDays } from '../types';
-import Swal from 'sweetalert2';
-import { PatientCard } from '../components/PatientCard';
-import { updateStudentPatientCounts, handlePatientStatusChange } from '../utils/studentUtils';
+import Swal from '../lib/swal';
+
+import { handlePatientStatusChange, syncStudentWorkload, fetchPatientLimits, canTakePatient, type PatientLimits } from '../utils/studentUtils';
+import { fetchAll } from '../lib/fetchAll';
+import { formatDay, monthRange, storedToLocalDate, toLocalISOMonth } from '../lib/dates';
+import { Avatar, CountDot, EmptyState, Field, Modal, PageHeader, Pagination, PatientStatusBadge, SearchInput, Segmented, TableSkeleton } from '../components/ui';
 import { useLanguage } from '../context/LanguageContext';
 
 // If you have a type for patient notes, use it here. Otherwise, fallback to any.
@@ -16,10 +20,11 @@ import { useLanguage } from '../context/LanguageContext';
 type PatientNote = any;
 
 export function PatientsPage() {
-  const { t, language } = useLanguage();
+  const { t, tr, language } = useLanguage();
   const [patients, setPatients] = useState<Patient[]>([]);
-  // @ts-expect-error: user property is present in AuthContext
-  const { user } = useContext(AuthContext); // assumes user object has a 'username' property
+  const { user, organizationId } = useContext(AuthContext)!;
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [limits, setLimits] = useState<PatientLimits>({ global: 2, perStudent: {} });
   const [isNotesModalOpen, setIsNotesModalOpen] = useState(false);
   const [notes, setNotes] = useState<PatientNote[]>([]);
   const [notesLoading, setNotesLoading] = useState(false);
@@ -192,7 +197,7 @@ export function PatientsPage() {
     return match ? match.id : '';
   };
 
-  const [newPatient, setNewPatient] = useState<Omit<Patient, 'id' | 'created_at' | 'start_date' | 'end_date' | 'student'> & { age?: number, working_days_id?: string, payment?: 'free' | 'economical' | 'unknown' }>({
+  const [newPatient, setNewPatient] = useState<Omit<Patient, 'id' | 'created_at' | 'start_date' | 'end_date' | 'student' | 'payment'> & { age?: number, working_days_id?: string, payment?: 'free' | 'economical' | 'unknown' | null }>({
     ticket_number: '',
     name: '',
     mobile: null,
@@ -217,16 +222,14 @@ export function PatientsPage() {
   const [toothChartModal, setToothChartModal] = useState<{ open: boolean; idx: number | null }>({ open: false, idx: null });
 
   const addToothTreatment = () => {
-    if (window.confirm('Are you sure to add new tooth treatment to the same patient?')) {
-      setToothTreatments([...toothTreatments, { treatment_id: '', tooth_number: '', tooth_class_id: '' }]);
-    }
+    setToothTreatments([...toothTreatments, { treatment_id: '', tooth_number: '', tooth_class_id: '' }]);
   };
 
   const removeToothTreatment = (idx: number) => {
     if (toothTreatments.length > 1) {
       setToothTreatments(tts => tts.filter((_, i) => i !== idx));
     } else {
-      alert('At least one tooth treatment is required');
+      Swal.fire({ icon: 'info', text: tr('A patient needs at least one treatment.', 'يجب أن يكون للمريض علاج واحد على الأقل.') });
     }
   };
 
@@ -265,13 +268,24 @@ export function PatientsPage() {
         studentsResult,
         treatmentsResult,
         toothClassesResult,
-        classYearsResult
+        classYearsResult,
+        lim,
       ] = await Promise.all([
-        supabase.from('patients').select('*, student:student_id(id, name)'),
-        supabase.from('students').select('*'),
-        supabase.from('treatments').select('*'),
-        supabase.from('tooth_classes').select('*'),
-        supabase.from('class_years').select('*')
+        // Read every row: Supabase stops at 1,000 per request.
+        fetchAll<Patient>((from, to) => {
+          let q = supabase.from('patients').select('*, student:student_id(id, name)');
+          if (organizationId) q = q.eq('organization_id', organizationId);
+          return q.order('created_at', { ascending: false }).order('id').range(from, to);
+        }),
+        fetchAll<Student>((from, to) => {
+          let q = supabase.from('students').select('*');
+          if (organizationId) q = q.eq('organization_id', organizationId);
+          return q.order('name').order('id').range(from, to);
+        }),
+        supabase.from('treatments').select('*').order('name'),
+        supabase.from('tooth_classes').select('*').order('name'),
+        supabase.from('class_years').select('*').order('year_range'),
+        fetchPatientLimits(),
       ]);
 
       if (patientsResult.error) throw patientsResult.error;
@@ -280,6 +294,7 @@ export function PatientsPage() {
       if (toothClassesResult.error) throw toothClassesResult.error;
       if (classYearsResult.error) throw classYearsResult.error;
 
+      setLimits(lim);
       setPatients(patientsResult.data || []);
       setStudents(studentsResult.data || []);
       setTreatments(treatmentsResult.data || []);
@@ -426,6 +441,10 @@ export function PatientsPage() {
         .from('patients')
         .insert([{
           ...newPatient,
+          working_days_id: newPatient.working_days_id || null,
+          // A patient starting treatment today needs a start date, or the
+          // date filters and reports never find them.
+          start_date: newPatient.status === 'in_progress' ? new Date().toISOString() : null,
           age: newPatient.age ?? null,
           treatment_id: mainTreatment.treatment_id,
           tooth_number: mainTreatment.tooth_number,
@@ -447,12 +466,8 @@ export function PatientsPage() {
           });
         if (ttError) throw ttError;
       }
-      // Update the student's availability status
-      const { error: updateError } = await supabase
-        .from('students')
-        .update({ is_available: false })
-        .eq('id', newPatient.student_id);
-      if (updateError) throw updateError;
+      // Recount the student's workload from their patients.
+      await syncStudentWorkload([newPatient.student_id], limits);
       fetchData();
       setIsModalOpen(false);
       setNewPatient({
@@ -498,10 +513,9 @@ export function PatientsPage() {
       const patient = patients.find(p => p.id === patientId);
       if (!patient) return;
 
-      await handlePatientStatusChange(patientId, newStatus, {
-        ...patient,
-        previousStudentId: patient.student_id
-      });
+      await handlePatientStatusChange(patientId, newStatus, patient);
+      // Student counters changed on the server; refresh them in the background.
+      fetchData();
 
       // Update the local state
       setPatients(prevPatients =>
@@ -526,7 +540,7 @@ export function PatientsPage() {
       // Show success message
       Swal.fire({
         title: 'Success!',
-        text: `Patient status updated to ${newStatus.replace('_', ' ')}`,
+        text: `${tr('Status changed to', 'تم تغيير الحالة إلى')} ${t(newStatus)}`,
         icon: 'success',
         confirmButtonColor: '#4f46e5',
         timer: 2000
@@ -576,8 +590,8 @@ export function PatientsPage() {
                     mobile: editPatient.mobile,
                     class_year_id: editPatient.class_year_id,
                     student_id: editPatient.student_id,
-                    start_date: editPatient.start_date,
-                    end_date: editPatient.end_date,
+                    start_date: editPatient.status === 'in_progress' && !editPatient.start_date ? new Date().toISOString() : editPatient.start_date,
+                    end_date: editPatient.status === 'completed' ? (editPatient.end_date || new Date().toISOString()) : editPatient.status === 'in_progress' || editPatient.status === 'pending' ? null : editPatient.end_date,
                     status: editPatient.status,
                     age: editPatient.age,
                     payment: editPatient.payment
@@ -586,68 +600,9 @@ export function PatientsPage() {
 
       if (error) throw error;
 
-      // Handle student availability changes based on status changes and student reassignment
-      const studentUpdates = [];
-
-      // Case 1: Student was reassigned
-                if (previousStudentId !== editPatient.student_id) {
-                  // Make the previous student available if there was one
-                  if (previousStudentId) {
-                    studentUpdates.push(
-                      supabase
-                        .from('students')
-                        .update({ is_available: true })
-                        .eq('id', previousStudentId)
-                    );
-                  }
-
-                  // Make the new student busy if a student is assigned, regardless of status
-                  // (except for completed status which should keep the student available)
-                  if (editPatient.student_id && editPatient.status !== 'completed') {
-                    studentUpdates.push(
-                      supabase
-                        .from('students')
-                        .update({ is_available: false })
-                        .eq('id', editPatient.student_id)
-                    );
-                  }
-      }
-      // Case 2: Status changed with the same student
-      else if (previousStatus !== editPatient.status && editPatient.student_id) {
-        if (editPatient.status === 'completed' && previousStatus !== 'completed') {
-          // When changing to completed, make student available
-          studentUpdates.push(
-            supabase
-              .from('students')
-              .update({ is_available: true })
-              .eq('id', editPatient.student_id)
-          );
-        }
-        else if (editPatient.status === 'in_progress' && previousStatus === 'completed') {
-          // When changing from completed to in_progress, make student busy
-          studentUpdates.push(
-            supabase
-              .from('students')
-              .update({ is_available: false })
-              .eq('id', editPatient.student_id)
-          );
-        }
-        else if ((editPatient.status === 'pending' || editPatient.status === 'cancelled') &&
-                 previousStatus !== 'pending' && previousStatus !== 'cancelled') {
-          // When changing to pending or cancelled, make student available
-          studentUpdates.push(
-            supabase
-              .from('students')
-              .update({ is_available: true })
-              .eq('id', editPatient.student_id)
-          );
-        }
-      }
-
-      // Execute all student updates if any
-      if (studentUpdates.length > 0) {
-        await Promise.all(studentUpdates);
-      }
+      // Recount both the old and the new student; the counters were never
+      // decremented before, so students stayed "full" after edits.
+      await syncStudentWorkload([previousStudentId, editPatient.student_id], limits);
 
       fetchData(); // Refresh the data
 
@@ -705,14 +660,8 @@ export function PatientsPage() {
         .eq('id', patientId);
       if (deleteError) throw deleteError;
 
-      // 3. Update the student's availability
-      if (patient && patient.student_id) {
-        const { error: updateError } = await supabase
-          .from('students')
-          .update({ is_available: true })
-          .eq('id', patient.student_id);
-        if (updateError) throw updateError;
-      }
+      // 3. Recount the student's workload
+      await syncStudentWorkload([patient?.student_id], limits);
 
       fetchData();
 
@@ -738,7 +687,14 @@ export function PatientsPage() {
   }
 
   // Add filter states
-  const [statusFilter, setStatusFilter] = useState(['pending', 'in_progress']);
+  // Empty array = every status.
+  const [statusFilter, setStatusFilter] = useState<string[]>(() => {
+    // ?status=pending|in_progress|completed (comma-separated allowed); "all" or nothing valid → all.
+    const fromUrl = searchParams.get('status');
+    if (!fromUrl) return ['pending', 'in_progress'];
+    const known = fromUrl.split(',').filter((v) => ['pending', 'in_progress', 'completed'].includes(v));
+    return known;
+  });
   const [classYearFilter, setClassYearFilter] = useState('all');
   const [workingDaysFilter, setWorkingDaysFilter] = useState('all');
   const [treatmentFilter, setTreatmentFilter] = useState('all');
@@ -747,16 +703,16 @@ export function PatientsPage() {
   const filteredPatients = useMemo(() => {
     return patients.filter(patient => {
       // Date range filter (already present)
-      let inDateRange = true;
-      if (dateRange.start) {
-        inDateRange = typeof patient.start_date === 'string' && patient.start_date >= dateRange.start;
+      // Compare calendar days in local time, both ends inclusive. Comparing the
+      // raw timestamp string dropped every patient on the last day.
+      if (dateRange.start || dateRange.end) {
+        const day = storedToLocalDate(patient.start_date);
+        if (!day) return false;
+        if (dateRange.start && day < dateRange.start) return false;
+        if (dateRange.end && day > dateRange.end) return false;
       }
-      if (inDateRange && dateRange.end) {
-        inDateRange = typeof patient.start_date === 'string' && patient.start_date <= dateRange.end;
-      }
-      if (!inDateRange) return false;
       // Status filter
-      if (statusFilter !== 'all' && !statusFilter.includes(patient.status)) return false;
+      if (statusFilter.length > 0 && !statusFilter.includes(patient.status)) return false;
       // Class year filter
       if (classYearFilter !== 'all' && patient.class_year_id !== classYearFilter) return false;
       // Working days filter
@@ -770,7 +726,7 @@ export function PatientsPage() {
       const searchTermLower = searchTerm.toLowerCase();
       return (
         patient.name.toLowerCase().includes(searchTermLower) ||
-        patient.ticket_number.includes(searchTerm) ||
+        String(patient.ticket_number || '').includes(searchTerm) ||
         (patient.mobile && patient.mobile.includes(searchTerm)) ||
         (patient.student?.name && patient.student.name.toLowerCase().includes(searchTermLower))
       );
@@ -780,8 +736,9 @@ export function PatientsPage() {
   // Filter students based on class year and search term
   const filteredStudents = useMemo(() => {
     let filtered = students;
-    filtered = filtered.filter(student => student.registration_status === 'registered');
-    filtered = filtered.filter(student => student.is_available);
+    // Registered and under their own patient limit (not just "is_available",
+    // which ignored limits above one).
+    filtered = filtered.filter(student => canTakePatient(student, limits));
     if (newPatient.class_year_id) {
       filtered = filtered.filter(student => student.class_year_id === newPatient.class_year_id);
     }
@@ -796,25 +753,13 @@ export function PatientsPage() {
       );
     }
     return filtered;
-  }, [students, newPatient.class_year_id, newPatient.working_days_id, studentSearchTerm]);
+  }, [students, newPatient.class_year_id, newPatient.working_days_id, studentSearchTerm, limits]);
 
   const openInfoModal = (patient: Patient) => {
     setSelectedPatient(patient);
     setIsInfoModalOpen(true);
   };
 
-  // Responsive check for mobile
-  const [isMobile, setIsMobile] = useState(false);
-  useEffect(() => {
-    const checkMobile = () => setIsMobile(window.innerWidth < 640);
-    checkMobile();
-    window.addEventListener('resize', checkMobile);
-    return () => window.removeEventListener('resize', checkMobile);
-  }, []);
-
-  // Add state for mobile filter modal
-  const [isMobileFilterModalOpen, setIsMobileFilterModalOpen] = useState(false);
-  // Add state for the filters modal
   const [isFiltersModalOpen, setIsFiltersModalOpen] = useState(false);
 
   // Add state for sorting
@@ -826,24 +771,35 @@ export function PatientsPage() {
   // Pagination state for desktop
   const [currentPage, setCurrentPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(10); // desktop default 10
-  const totalPages = Math.ceil(filteredPatients.length / rowsPerPage);
+  const totalPages = Math.max(1, Math.ceil(filteredPatients.length / rowsPerPage));
 
-  // Update filteredPatients to apply sorting
   const sortedPatients = useMemo(() => {
-    let sorted = [...filteredPatients];
-    if (sortConfig.column === 'start_date' && sortConfig.direction) {
-      sorted.sort((a, b) => {
-        if (!a.start_date) return 1;
-        if (!b.start_date) return -1;
-        if (sortConfig.direction === 'asc') {
-          return a.start_date.localeCompare(b.start_date);
-        } else {
-          return b.start_date.localeCompare(a.start_date);
-        }
-      });
-    }
-    return sorted;
-  }, [filteredPatients, sortConfig]);
+    const { column, direction } = sortConfig;
+    if (!column || !direction) return filteredPatients;
+    const dir = direction === 'asc' ? 1 : -1;
+    const value = (p: Patient): string | number => {
+      switch (column) {
+        case 'doctor': return p.student?.name || '';
+        case 'treatment': return treatments.find(x => x.id === p.treatment_id)?.name || '';
+        case 'age': return p.age ?? -1;
+        default: return String((p as unknown as Record<string, unknown>)[column] ?? '');
+      }
+    };
+    return [...filteredPatients].sort((a, b) => {
+      const x = value(a), y = value(b);
+      // Empty dates always sink to the bottom.
+      if (x === '' && y !== '') return 1;
+      if (y === '' && x !== '') return -1;
+      if (typeof x === 'number' && typeof y === 'number') return (x - y) * dir;
+      return String(x).localeCompare(String(y), language === 'ar' ? 'ar' : 'en', { numeric: true }) * dir;
+    });
+  }, [filteredPatients, sortConfig, treatments, language]);
+
+  const handleSort = (column: string) =>
+    setSortConfig((c) => ({
+      column,
+      direction: c.column !== column ? 'asc' : c.direction === 'asc' ? 'desc' : c.direction === 'desc' ? null : 'asc',
+    }));
 
   // Use sortedPatients instead of filteredPatients for rendering
   const paginatedPatients = useMemo(() => {
@@ -852,632 +808,336 @@ export function PatientsPage() {
   }, [sortedPatients, currentPage, rowsPerPage]);
   useEffect(() => { setCurrentPage(1); }, [filteredPatients, rowsPerPage]);
 
-  // Ref for mobile card list container
-  const mobileCardListRef = React.useRef<HTMLDivElement>(null);
-
-  // Pagination state for mobile
-  const [mobileCurrentPage, setMobileCurrentPage] = useState(1);
-  const [mobileRowsPerPage, setMobileRowsPerPage] = useState(5); // mobile default 5
-  const mobileTotalPages = Math.ceil(filteredPatients.length / mobileRowsPerPage);
-  // Mobile sorting
-  const sortedMobilePatients = useMemo(() => {
-    let sorted = [...filteredPatients];
-    if (sortConfig.column === 'start_date' && sortConfig.direction) {
-      sorted.sort((a, b) => {
-        if (!a.start_date) return 1;
-        if (!b.start_date) return -1;
-        if (sortConfig.direction === 'asc') {
-          return a.start_date.localeCompare(b.start_date);
-        } else {
-          return b.start_date.localeCompare(a.start_date);
-        }
-      });
-    }
-    return sorted;
-  }, [filteredPatients, sortConfig]);
-  const paginatedMobilePatients = useMemo(() => {
-    const start = (mobileCurrentPage - 1) * mobileRowsPerPage;
-    return sortedMobilePatients.slice(start, start + mobileRowsPerPage);
-  }, [sortedMobilePatients, mobileCurrentPage, mobileRowsPerPage]);
-  useEffect(() => { setMobileCurrentPage(1); }, [filteredPatients, mobileRowsPerPage]);
-
-  // Scroll to card list on mobile page change
-  useEffect(() => {
-    if (isMobile && mobileCardListRef.current) {
-      mobileCardListRef.current.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [mobileCurrentPage, mobileRowsPerPage]);
-
   // State for month filter
   const [monthFilter, setMonthFilter] = useState('');
 
-  // Helper to get start and end date of a month
-  function getMonthRange(month: string) {
-    if (!month) return { start: '', end: '' };
-    const year = new Date().getFullYear();
-    const monthIndex = [
-      'January', 'February', 'March', 'April', 'May', 'June',
-      'July', 'August', 'September', 'October', 'November', 'December'
-    ].indexOf(month);
-    if (monthIndex === -1) return { start: '', end: '' };
-    const start = new Date(year, monthIndex, 1);
-    const end = new Date(year, monthIndex + 1, 0);
-    return {
-      start: start.toISOString().split('T')[0],
-      end: end.toISOString().split('T')[0]
-    };
-  }
-
-  // When monthFilter changes, update dateRange
+  // A picked month fills the date range (any year, not just the current one).
   useEffect(() => {
-    if (monthFilter) {
-      const { start, end } = getMonthRange(monthFilter);
-      setDateRange({ start, end });
-    }
+    if (monthFilter) setDateRange(monthRange(monthFilter));
   }, [monthFilter]);
 
+  // Deep links from the dashboard: ?new=1 opens the form.
+  useEffect(() => {
+    if (searchParams.get('new') === '1') {
+      setIsModalOpen(true);
+      setSearchParams({}, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const statusPresets: Array<{ value: string; label: string; statuses: string[] }> = [
+    { value: 'active', label: tr('Active', 'النشطة'), statuses: ['pending', 'in_progress'] },
+    { value: 'pending', label: t('pending'), statuses: ['pending'] },
+    { value: 'in_progress', label: t('in_progress'), statuses: ['in_progress'] },
+    { value: 'completed', label: t('completed'), statuses: ['completed'] },
+    { value: 'all', label: t('All'), statuses: [] },
+  ];
+  const statusKey = [...statusFilter].sort().join(',');
+  const currentPreset = statusPresets.find((p) => [...p.statuses].sort().join(',') === statusKey)?.value || 'custom';
+  const countFor = (statuses: string[]) => (statuses.length === 0 ? patients.length : patients.filter((p) => statuses.includes(p.status)).length);
+
+  // The last 18 months, newest first.
+  const monthOptions = Array.from({ length: 18 }, (_, i) => {
+    const d = new Date();
+    d.setDate(1);
+    d.setMonth(d.getMonth() - i);
+    return {
+      value: toLocalISOMonth(d),
+      label: d.toLocaleDateString(language === 'ar' ? 'ar-EG' : 'en-GB', { month: 'long', year: 'numeric' }),
+    };
+  });
+
+  const resetPatientFilters = () => {
+    setStatusFilter(['pending', 'in_progress']);
+    setClassYearFilter('all');
+    setWorkingDaysFilter('all');
+    setTreatmentFilter('all');
+    setDateRange({ start: '', end: '' });
+    setMonthFilter('');
+    setSearchTerm('');
+  };
+
+  const patientFilterChips: Array<{ key: string; label: string; clear: () => void }> = [
+    currentPreset === 'custom' && { key: 'status', label: `${t('status')}: ${statusFilter.map((s) => t(s)).join('، ')}`, clear: () => setStatusFilter(['pending', 'in_progress']) },
+    (dateRange.start || dateRange.end) && {
+      key: 'dates',
+      label: `${tr('Started', 'تاريخ البدء')}: ${dateRange.start ? formatDay(dateRange.start, language) : '…'} – ${dateRange.end ? formatDay(dateRange.end, language) : '…'}`,
+      clear: () => { setDateRange({ start: '', end: '' }); setMonthFilter(''); },
+    },
+    classYearFilter !== 'all' && { key: 'year', label: `${tr('Class year', 'السنة الدراسية')}: ${classYears.find((c) => c.id === classYearFilter)?.year_range || ''}`, clear: () => setClassYearFilter('all') },
+    workingDaysFilter !== 'all' && { key: 'days', label: `${tr('Working days', 'أيام العمل')}: ${workingDays.find((w) => w.id === workingDaysFilter)?.name || ''}`, clear: () => setWorkingDaysFilter('all') },
+    treatmentFilter !== 'all' && { key: 'treat', label: `${tr('Treatment', 'العلاج')}: ${treatments.find((x) => x.id === treatmentFilter)?.name || ''}`, clear: () => setTreatmentFilter('all') },
+  ].filter(Boolean) as Array<{ key: string; label: string; clear: () => void }>;
+  const panelFilterCount = patientFilterChips.filter((c) => c.key !== 'status').length;
+
+  const patientColumnLabel = (id: string) =>
+    ({
+      ticket: tr('Ticket', 'التذكرة'),
+      name: tr('Patient', 'المريض'),
+      mobile: t('mobile'),
+      doctor: tr('Student', 'الطالب'),
+      class_year: tr('Class year', 'السنة الدراسية'),
+      treatment: tr('Treatment', 'العلاج'),
+      tooth_number: tr('Tooth', 'السن'),
+      tooth_class: tr('Tooth class', 'تصنيف السن'),
+      start_date: tr('Started', 'البدء'),
+      end_date: tr('Finished', 'الانتهاء'),
+      status: t('status'),
+      age: tr('Age', 'العمر'),
+    } as Record<string, string>)[id] || id;
+  const patientSortable = ['ticket_number', 'name', 'doctor', 'treatment', 'start_date', 'end_date', 'status', 'age'];
+  const sortKeyFor = (id: string) => (id === 'ticket' ? 'ticket_number' : id);
+  const visiblePatientColumns = availableColumns.map((c) => c.id).filter((id) => selectedColumns.includes(id));
+
+  const renderPatientCell = (patient: Patient, id: string): React.ReactNode => {
+    switch (id) {
+      case 'ticket':
+        return <span className="tabular font-medium text-gray-900 dark:text-white">#{patient.ticket_number}</span>;
+      case 'name':
+        return <span className="font-medium text-gray-900 dark:text-white">{patient.name}</span>;
+      case 'mobile':
+        return patient.mobile ? <span dir="ltr" className="tabular">{patient.mobile}</span> : '—';
+      case 'doctor':
+        return patient.student?.name || <span className="text-gray-400">{t('unassigned')}</span>;
+      case 'class_year':
+        return classYears.find((cy) => cy.id === patient.class_year_id)?.year_range || '—';
+      case 'treatment':
+        return treatments.find((x) => x.id === patient.treatment_id)?.name || '—';
+      case 'tooth_number':
+        return patient.tooth_number ? <span className="tabular">{patient.tooth_number}</span> : '—';
+      case 'tooth_class':
+        return toothClasses.find((tc) => tc.id === patient.tooth_class_id)?.name || '—';
+      case 'start_date':
+        return formatDay(patient.start_date, language);
+      case 'end_date':
+        return formatDay(patient.end_date, language);
+      case 'status':
+        return <PatientStatusBadge status={patient.status} />;
+      case 'age':
+        return patient.age ?? '—';
+      default:
+        return null;
+    }
+  };
+
+  const PatientActions = ({ patient }: { patient: Patient }) => (
+    <div className="flex items-center justify-end gap-0.5">
+      {patient.status === 'pending' && (
+        <button onClick={() => handleStatusChange(patient.id, 'in_progress')} className="btn btn-sm btn-secondary me-1" title={tr('Start treatment', 'بدء العلاج')}>
+          <Play className="h-3.5 w-3.5" />
+          {tr('Start', 'بدء')}
+        </button>
+      )}
+      {patient.status === 'in_progress' && (
+        <>
+          <button onClick={() => handleStatusChange(patient.id, 'completed')} className="btn btn-sm btn-secondary me-1 text-emerald-700 dark:text-emerald-400" title={tr('Mark as completed', 'تعليم كمكتمل')}>
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            {tr('Complete', 'إكمال')}
+          </button>
+          <button onClick={() => handleStatusChange(patient.id, 'pending')} className="icon-btn h-8 w-8" title={tr('Back to pending', 'إرجاع إلى معلق')} aria-label={tr('Back to pending', 'إرجاع إلى معلق')}>
+            <Undo2 className="h-4 w-4" />
+          </button>
+        </>
+      )}
+      {patient.status === 'completed' && (
+        <button onClick={() => handleStatusChange(patient.id, 'in_progress')} className="icon-btn h-8 w-8" title={tr('Reopen treatment', 'إعادة فتح العلاج')} aria-label={tr('Reopen treatment', 'إعادة فتح العلاج')}>
+          <RotateCcw className="h-4 w-4" />
+        </button>
+      )}
+      <button onClick={() => openNotesModal(patient)} className="icon-btn h-8 w-8" title={t('notes')} aria-label={t('notes')}>
+        <FileText className="h-4 w-4" />
+        {patientsWithNotes.has(patient.id) && <CountDot tone="warning" />}
+      </button>
+      <button onClick={() => openInfoModal(patient)} className="icon-btn h-8 w-8" title={t('Details')} aria-label={t('Details')}>
+        <Info className="h-4 w-4" />
+      </button>
+      <button onClick={() => openEditModal(patient)} className="icon-btn h-8 w-8" title={t('edit')} aria-label={t('edit')}>
+        <Edit className="h-4 w-4" />
+      </button>
+      <button onClick={() => handleDeletePatient(patient.id)} className="icon-btn icon-btn-danger h-8 w-8" title={t('delete')} aria-label={t('delete')}>
+        <Trash2 className="h-4 w-4" />
+      </button>
+    </div>
+  );
+
   return (
-    <div className="container mx-auto px-4 sm:px-6 py-6 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-white">
-          {language === 'ar' ? 'إدارة المرضى' : 'Patients Management'}
-        </h1>
-        <div className="flex flex-col sm:flex-row gap-2 items-center">
-          <button
-            onClick={() => setIsModalOpen(true)}
-            className="flex items-center justify-center w-full sm:w-auto px-6 py-3 bg-indigo-600 text-white rounded-lg text-lg font-semibold hover:bg-indigo-700 transition-colors duration-200 shadow"
-          >
-            <Plus className="h-6 w-6 mr-3 ml-3" />
+    <div className="space-y-5">
+      <PageHeader
+        title={t('patients')}
+        description={tr(
+          `${countFor(['in_progress'])} in treatment · ${countFor(['pending'])} pending · ${countFor(['completed'])} completed`,
+          `${countFor(['in_progress'])} قيد العلاج · ${countFor(['pending'])} معلق · ${countFor(['completed'])} مكتمل`
+        )}
+        actions={
+          <button onClick={() => setIsModalOpen(true)} className="btn btn-primary">
+            <Plus className="h-4 w-4" />
             {t('addPatient')}
+          </button>
+        }
+      />
+
+      <Segmented
+        className="w-full sm:w-auto"
+        value={currentPreset}
+        onChange={(v) => setStatusFilter(statusPresets.find((p) => p.value === v)?.statuses || [])}
+        options={statusPresets.map((p) => ({ value: p.value, label: p.label, count: countFor(p.statuses) }))}
+      />
+
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <SearchInput
+          className="flex-1"
+          value={searchTerm}
+          onChange={setSearchTerm}
+          placeholder={tr('Search by name, ticket, mobile or student…', 'ابحث بالاسم أو رقم التذكرة أو الجوال أو الطالب…')}
+        />
+        <div className="flex gap-2">
+          <select
+            value={monthFilter}
+            onChange={(e) => {
+              setMonthFilter(e.target.value);
+              if (!e.target.value) setDateRange({ start: '', end: '' });
+            }}
+            className="input min-w-0 flex-1 sm:w-48 sm:flex-none"
+            aria-label={tr('Month started', 'شهر البدء')}
+          >
+            <option value="">{tr('Any month', 'كل الشهور')}</option>
+            {monthOptions.map((m) => (
+              <option key={m.value} value={m.value}>{m.label}</option>
+            ))}
+          </select>
+          <button onClick={() => setIsFiltersModalOpen(true)} className="btn btn-secondary">
+            <SlidersHorizontal className="h-4 w-4" />
+            <span className="hidden sm:inline">{t('Filters')}</span>
+            {panelFilterCount > 0 && <span className="badge badge-info px-1.5">{panelFilterCount}</span>}
+          </button>
+          <button onClick={() => setIsFilterModalOpen(true)} className="btn btn-secondary hidden lg:inline-flex" title={t('Columns')}>
+            <Columns3 className="h-4 w-4" />
+            <span className="hidden xl:inline">{t('Columns')}</span>
           </button>
         </div>
       </div>
 
-      {/* Date Range and Month Filter Section - Updated layout */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-gray-50 dark:bg-gray-800 p-4 rounded-lg">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-          {/* Date Range Filter */}
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-            <span className="text-sm font-medium text-gray-700 dark:text-gray-300 mr-2">Date Range:</span>
-            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2 bg-white dark:bg-gray-700 rounded-md px-3 py-2 border border-gray-300 dark:border-gray-600 w-full sm:w-auto">
-              <div className="flex items-center gap-2 w-full sm:w-auto">
-                <label className="text-xs text-gray-700 dark:text-gray-300 whitespace-nowrap">From</label>
-                <input
-                  type="date"
-                  value={dateRange.start}
-                  onChange={e => {
-                    setDateRange(r => ({ ...r, start: e.target.value }));
-                    setMonthFilter(''); // Clear month filter if manual date is picked
-                  }}
-                  className="flex-1 sm:flex-none p-1 border rounded-md text-xs dark:bg-gray-800 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200 min-w-0"
-                />
-              </div>
-              <div className="flex items-center gap-2 w-full sm:w-auto">
-                <label className="text-xs text-gray-700 dark:text-gray-300 whitespace-nowrap">To</label>
-                <input
-                  type="date"
-                  value={dateRange.end}
-                  onChange={e => {
-                    setDateRange(r => ({ ...r, end: e.target.value }));
-                    setMonthFilter(''); // Clear month filter if manual date is picked
-                  }}
-                  className="flex-1 sm:flex-none p-1 border rounded-md text-xs dark:bg-gray-800 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200 min-w-0"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Or filter by month */}
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-            <span className="text-sm font-medium text-indigo-600 dark:text-indigo-400 sm:text-gray-700 sm:dark:text-gray-300">Or by month:</span>
-            <select
-              value={monthFilter}
-              onChange={e => setMonthFilter(e.target.value)}
-              className="rounded-md px-3 py-2 border border-gray-300 bg-white dark:bg-gray-700 dark:text-white text-sm w-full sm:w-auto"
-            >
-              <option value="">Select month</option>
-              {['January','February','March','April','May','June','July','August','September','October','November','December'].map(m => (
-                <option key={m} value={m}>{m}</option>
-              ))}
-            </select>
-          </div>
+      {patientFilterChips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm text-gray-500 dark:text-gray-400">
+            <span className="tabular font-semibold text-gray-900 dark:text-white">{sortedPatients.length}</span> {tr('shown', 'معروض')}
+          </span>
+          {patientFilterChips.map((f) => (
+            <button key={f.key} onClick={f.clear} className="badge badge-info gap-1.5 py-1 hover:opacity-80">
+              {f.label}
+              <X className="h-3 w-3" />
+            </button>
+          ))}
+          <button onClick={resetPatientFilters} className="text-sm font-medium text-brand-700 hover:underline dark:text-brand-300">
+            {t('Clear all')}
+          </button>
         </div>
+      )}
 
-        {/* Filter Columns button moved to the end */}
-        <button
-          onClick={() => setIsFilterModalOpen(true)}
-          className="hidden sm:flex items-center justify-center px-4 py-2 bg-gray-200 text-gray-800 dark:bg-gray-700 dark:text-gray-200 rounded-md hover:bg-gray-300 dark:hover:bg-gray-600 transition-colors duration-200 text-sm font-medium whitespace-nowrap"
-        >
-          <Filter className="h-4 w-4 mr-2" />
-          Filter Columns
-        </button>
-      </div>
-
-      {/* Search Bar - Remove duplicate filter button for mobile */}
-      <div className="flex gap-4 items-center">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
-          <input
-            type="text"
-            placeholder={language === 'ar' ? 'البحث عن المرضى بالاسم أو رقم التذكرة أو الهاتف أو الطبيب...' : 'Search by name, ticket number, mobile or doctor...'}
-            className="w-full pl-9 pr-4 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white transition-colors duration-200 text-sm"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-          />
-        </div>
-
-        {/* Filter Button - Only show on desktop, mobile has its own */}
-        <button
-          onClick={() => setIsFiltersModalOpen(true)}
-          className="hidden sm:flex items-center justify-center px-4 py-2 bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200 rounded-md hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors duration-200 text-sm font-medium border border-gray-300 dark:border-gray-600 whitespace-nowrap"
-        >
-          <Filter className="h-4 w-4 mr-2" />
-          Filters
-          {(statusFilter !== 'in_progress' || classYearFilter !== 'all' || workingDaysFilter !== 'all' || treatmentFilter !== 'all') && (
-            <span className="ml-2 bg-indigo-600 text-white text-xs px-1.5 py-0.5 rounded-full">
-              {[statusFilter !== 'in_progress', classYearFilter !== 'all', workingDaysFilter !== 'all', treatmentFilter !== 'all'].filter(Boolean).length}
-            </span>
-          )}
-        </button>
-      </div>
-
-      {/* DESKTOP TABLE VIEW */}
-      <div className="bg-white dark:bg-gray-800 shadow-lg rounded-lg overflow-hidden hidden sm:block">
+      {/* Table (laptop and up) */}
+      <div className="card hidden overflow-hidden lg:block">
         <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
-            <thead className="bg-gray-50 dark:bg-gray-900">
+          <table className="data-table">
+            <thead>
               <tr>
-                {selectedColumns.includes('ticket') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Ticket #</th>
-                )}
-                {selectedColumns.includes('name') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Patient Name                       <span className="ml-2 text-xs font-semibold text-indigo-600 dark:text-indigo-300">
-                  ({filteredPatients.length})
-                </span></th>
-                )}
-                {selectedColumns.includes('mobile') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Mobile</th>
-                )}
-                {selectedColumns.includes('doctor') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Doctor</th>
-                )}
-                {selectedColumns.includes('class_year') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Class Year</th>
-                )}
-                {selectedColumns.includes('treatment') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Treatment</th>
-                )}
-                {selectedColumns.includes('tooth_number') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Tooth Number</th>
-                )}
-                {selectedColumns.includes('tooth_class') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Tooth Class</th>
-                )}
-                {selectedColumns.includes('start_date') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider cursor-pointer" onClick={() => {
-                    setSortConfig(config => ({
-                      column: 'start_date',
-                      direction: config.direction === 'asc' ? 'desc' : 'asc'
-                    }));
-                  }}>
-                    Start Date
-                    {sortConfig.column === 'start_date' && (
-                      sortConfig.direction === 'asc' ? <ArrowUp className="inline h-4 w-4 ml-1" /> : <ArrowDown className="inline h-4 w-4 ml-1" />
+                {visiblePatientColumns.map((id) => (
+                  <th key={id}>
+                    {patientSortable.includes(sortKeyFor(id)) ? (
+                      <button onClick={() => handleSort(sortKeyFor(id))} className="group inline-flex items-center gap-1 hover:text-gray-900 dark:hover:text-white">
+                        {patientColumnLabel(id)}
+                        {id === 'name' && <span className="tabular font-normal text-gray-400">({sortedPatients.length})</span>}
+                        {sortConfig.column === sortKeyFor(id) && sortConfig.direction ? (
+                          sortConfig.direction === 'asc' ? <ArrowUp className="h-3 w-3 text-brand-600" /> : <ArrowDown className="h-3 w-3 text-brand-600" />
+                        ) : (
+                          <ArrowUpDown className="h-3 w-3 opacity-0 group-hover:opacity-60" />
+                        )}
+                      </button>
+                    ) : (
+                      patientColumnLabel(id)
                     )}
                   </th>
-                )}
-                {selectedColumns.includes('end_date') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">End Date</th>
-                )}
-                {selectedColumns.includes('status') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Status</th>
-                )}
-                {selectedColumns.includes('age') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Age</th>
-                )}
-                <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">Actions</th>
+                ))}
+                <th className="col-sticky text-end"><span className="sr-only">{t('Actions')}</span></th>
               </tr>
             </thead>
-            <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
+            <tbody>
               {loading ? (
-                <tr>
-                  <td colSpan={selectedColumns.length + 1} className="px-6 py-4 text-center text-gray-500 dark:text-gray-400">
-                    Loading...
-                  </td>
-                </tr>
+                <tr><td colSpan={visiblePatientColumns.length + 1} className="p-0"><TableSkeleton cols={Math.min(visiblePatientColumns.length, 6)} /></td></tr>
               ) : paginatedPatients.length === 0 ? (
                 <tr>
-                  <td colSpan={selectedColumns.length + 1} className="px-6 py-4 text-center text-gray-500 dark:text-gray-400">
-                    No patients found
+                  <td colSpan={visiblePatientColumns.length + 1}>
+                    <EmptyState
+                      icon={<UserRound className="h-5 w-5" />}
+                      title={patients.length === 0 ? tr('No patients yet', 'لا يوجد مرضى بعد') : t('No results')}
+                      description={patients.length === 0 ? undefined : t('Nothing matches these filters.')}
+                      action={patients.length === 0 ? <button className="btn btn-primary" onClick={() => setIsModalOpen(true)}><Plus className="h-4 w-4" />{t('addPatient')}</button> : <button className="btn btn-secondary" onClick={resetPatientFilters}>{t('Clear filters')}</button>}
+                    />
                   </td>
                 </tr>
               ) : (
                 paginatedPatients.map((patient) => (
-                  <tr key={patient.id} className="hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors duration-200">
-                    {selectedColumns.includes('ticket') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-white">{patient.ticket_number}</td>
-                    )}
-                    {selectedColumns.includes('name') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white">
-                        <div className="flex items-center">
-                          {patient.name}
-                          {patientsWithNotes.has(patient.id) && (
-                            <span
-                              className="ml-2 text-yellow-500"
-                              title="This patient has notes"
-                            >
-                              📝
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                    )}
-                    {selectedColumns.includes('mobile') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">{patient.mobile}</td>
-                    )}
-                    {selectedColumns.includes('doctor') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                        {patient.student?.name || 'Unassigned'}
-                      </td>
-                    )}
-                    {selectedColumns.includes('class_year') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                        {classYears.find(cy => cy.id === patient.class_year_id)?.year_range}
-                      </td>
-                    )}
-                    {selectedColumns.includes('treatment') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                        {treatments.find(t => t.id === patient.treatment_id)?.name}
-                      </td>
-                    )}
-                    {selectedColumns.includes('tooth_number') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">{patient.tooth_number}</td>
-                    )}
-                    {selectedColumns.includes('tooth_class') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                        {toothClasses.find(tc => tc.id === patient.tooth_class_id)?.name}
-                      </td>
-                    )}
-                    {selectedColumns.includes('start_date') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                        {patient.start_date ? new Date(patient.start_date).toLocaleDateString('en-GB') : '-'}
-                      </td>
-                    )}
-                    {selectedColumns.includes('end_date') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                        {patient.end_date ? new Date(patient.end_date).toLocaleDateString('en-GB') : '-'}
-                      </td>
-                    )}
-                    {selectedColumns.includes('status') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap">
-                        <span className={`inline-flex text-xs leading-5 font-semibold rounded-full px-2 py-1 ${
-                          patient.status === 'completed'
-                            ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200'
-                            : patient.status === 'in_progress'
-                            ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200'
-                            : 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200'
-                        }`}>
-                          {patient.status.charAt(0).toUpperCase() + patient.status.slice(1).replace('_', ' ')}
-                        </span>
-                      </td>
-                    )}
-                    {selectedColumns.includes('age') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                        {patient.age ? patient.age.toString() : 'N/A'}
-                      </td>
-                    )}
-                    <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm space-x-2">
-                      <div className="flex flex-col sm:flex-row gap-2 sm:gap-4">
-                        {patient.status === 'pending' && (
-                          <button
-                            onClick={() => handleStatusChange(patient.id, 'in_progress')}
-                            className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400 dark:hover:text-indigo-300 transition-colors duration-200"
-                          >
-                            <RotateCw className="h-5 w-5" />
-                          </button>
-                        )}
-                        {patient.status === 'in_progress' && (
-                          <button
-                            onClick={() => handleStatusChange(patient.id, 'completed')}
-                            className="text-green-600 hover:text-green-900 dark:text-green-400 dark:hover:text-green-300 transition-colors duration-200"
-                          >
-                            <RotateCw className="h-5 w-5" />
-                          </button>
-                        )}
-                        {patient.status === 'completed' && (
-                          <button
-                            onClick={() => handleStatusChange(patient.id, 'in_progress')}
-                            className="text-yellow-600 hover:text-yellow-900 dark:text-yellow-400 dark:hover:text-yellow-300 transition-colors duration-200"
-                          >
-                            <RotateCcw className="h-5 w-5" />
-                          </button>
-                        )}
-                        {patient.status === 'in_progress' && (
-                          <button
-                            onClick={() => handleStatusChange(patient.id, 'pending')}
-                            className="text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-300 transition-colors duration-200"
-                          >
-                            <RotateCcw className="h-5 w-5" />
-                          </button>
-                        )}
-                        <button
-                          onClick={() => openInfoModal(patient)}
-                          className="text-blue-600 hover:text-blue-900 dark:text-blue-400 dark:hover:text-blue-300 transition-colors duration-200"
-                          title="Info"
-                        >
-                          <Info className="h-5 w-5" />
-                        </button>
-                        <button
-                          onClick={() => openNotesModal(patient)}
-                          className="inline-flex items-center px-1 py-0.5 text-indigo-500 hover:text-indigo-700 rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                          title="View Notes"
-                        >
-                          <span className="text-lg">📝</span>
-                        </button>
-                        <button
-                          onClick={() => openEditModal(patient)}
-                          className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400 dark:hover:text-indigo-300 transition-colors duration-200"
-                        >
-                          <Edit className="h-5 w-5" />
-                        </button>
-                        <button
-                          onClick={() => handleDeletePatient(patient.id)}
-                          className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 transition-colors duration-200"
-                        >
-                          <Trash2 className="h-5 w-5" />
-                        </button>
-                      </div>
-                    </td>
+                  <tr key={patient.id}>
+                    {visiblePatientColumns.map((id) => <td key={id}>{renderPatientCell(patient, id)}</td>)}
+                    <td className="col-sticky py-1.5"><PatientActions patient={patient} /></td>
                   </tr>
                 ))
               )}
             </tbody>
           </table>
         </div>
-        {/* Pagination Controls for Desktop */}
-        {totalPages > 1 && (
-          <div className="flex items-center justify-between px-4 py-3 bg-gray-50 dark:bg-gray-900 border-t border-gray-200 dark:border-gray-700">
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                disabled={currentPage === 1}
-                className="px-3 py-1 rounded-md bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-600 disabled:opacity-50"
-              >
-                Previous
-              </button>
-              <span className="text-sm text-gray-700 dark:text-gray-300">
-                Page {currentPage} of {totalPages}
-              </span>
-              <button
-                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                disabled={currentPage === totalPages}
-                className="px-3 py-1 rounded-md bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-600 disabled:opacity-50"
-              >
-                Next
-              </button>
+        <Pagination page={currentPage} pageCount={totalPages} onPage={setCurrentPage} pageSize={rowsPerPage} onPageSize={setRowsPerPage} total={sortedPatients.length} />
+      </div>
+
+      {/* Cards (phones and tablets) */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:hidden">
+        {loading ? (
+          Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="card space-y-3 p-4"><div className="skeleton h-4 w-2/3" /><div className="skeleton h-3 w-1/2" /></div>
+          ))
+        ) : paginatedPatients.length === 0 ? (
+          <div className="card sm:col-span-2">
+            <EmptyState icon={<UserRound className="h-5 w-5" />} title={patients.length === 0 ? tr('No patients yet', 'لا يوجد مرضى بعد') : t('No results')} action={patientFilterChips.length > 0 ? <button className="btn btn-secondary" onClick={resetPatientFilters}>{t('Clear filters')}</button> : undefined} />
+          </div>
+        ) : (
+          paginatedPatients.map((patient) => (
+            <div key={patient.id} className="card flex flex-col p-4">
+              <div className="flex flex-1 items-start gap-3">
+                <Avatar name={patient.name} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="truncate font-semibold text-gray-900 dark:text-white">{patient.name}</p>
+                    <PatientStatusBadge status={patient.status} />
+                  </div>
+                  <p className="truncate text-xs text-gray-500 dark:text-gray-400">
+                    <span className="tabular">#{patient.ticket_number}</span>
+                    {' · '}
+                    {treatments.find((x) => x.id === patient.treatment_id)?.name || '—'}
+                    {patient.tooth_number ? ` · ${tr('Tooth', 'سن')} ${patient.tooth_number}` : ''}
+                  </p>
+                  <p className="mt-1 truncate text-sm text-gray-600 dark:text-gray-300">{patient.student?.name || t('unassigned')}</p>
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    {tr('Started', 'البدء')} {formatDay(patient.start_date, language)}
+                    {patient.end_date && <> · {tr('Finished', 'الانتهاء')} {formatDay(patient.end_date, language)}</>}
+                  </p>
+                </div>
+              </div>
+              <div className="mt-3 border-t border-gray-100 pt-2 dark:border-gray-800">
+                <PatientActions patient={patient} />
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm text-gray-700 dark:text-gray-300">Rows per page:</span>
-              <select
-                value={rowsPerPage}
-                onChange={e => setRowsPerPage(Number(e.target.value))}
-                className="rounded-md border-gray-300 text-sm dark:bg-gray-700 dark:text-white"
-              >
-                {[10, 20, 50, 100].map(size => (
-                  <option key={size} value={size}>{size}</option>
-                ))}
-              </select>
-            </div>
+          ))
+        )}
+        {!loading && sortedPatients.length > 0 && (
+          <div className="card sm:col-span-2">
+            <Pagination page={currentPage} pageCount={totalPages} onPage={setCurrentPage} pageSize={rowsPerPage} onPageSize={setRowsPerPage} total={sortedPatients.length} />
           </div>
         )}
       </div>
-      {/* MOBILE FILTER BAR */}
-      {isMobile && (
-        <div className="sm:hidden flex justify-between items-center mb-4">
-          <div className="text-sm text-gray-500 dark:text-gray-400 ml-2">
-            Showing <span className="font-bold text-indigo-600 dark:text-indigo-400">{filteredPatients.length}</span> patient{filteredPatients.length !== 1 ? 's' : ''}
-          </div>
-          <button
-            onClick={() => setIsMobileFilterModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-full shadow hover:bg-gray-200 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          >
-            <Filter className="h-5 w-5" />
-            Filters
-          </button>
-        </div>
-      )}
-      {/* Mobile Filter Modal */}
-      {isMobile && isMobileFilterModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-40">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg p-6 w-full max-w-md mx-2 relative">
-            <button
-              onClick={() => setIsMobileFilterModalOpen(false)}
-              className="absolute top-2 right-2 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
-            >
-              <X className="h-6 w-6" />
-            </button>
-            <h2 className="text-lg font-bold mb-4 text-gray-900 dark:text-white flex items-center gap-2">
-              <Filter className="h-5 w-5" /> Filters
-            </h2>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Status</label>
-                <div className="flex flex-wrap gap-2">
-                  {['pending', 'in_progress', 'completed', 'cancelled'].map(status => (
-                    <label
-                      key={status}
-                      className="flex items-center gap-2 px-3 py-1 rounded-lg border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-700 cursor-pointer transition-colors duration-150 hover:bg-indigo-50 dark:hover:bg-indigo-900 focus-within:ring-2 focus-within:ring-indigo-500 dark:text-white"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={statusFilter.includes(status)}
-                        onChange={e => {
-                          if (e.target.checked) {
-                            setStatusFilter([...statusFilter, status]);
-                          } else {
-                            setStatusFilter(statusFilter.filter(s => s !== status));
-                          }
-                        }}
-                        className="accent-indigo-600 w-4 h-4 rounded focus:ring-2 focus:ring-indigo-500"
-                      />
-                      <span className="text-sm text-gray-700 dark:text-gray-200 select-none">
-                        {status.charAt(0).toUpperCase() + status.slice(1).replace('_', ' ')}
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Class Year</label>
-                <select
-                  value={classYearFilter}
-                  onChange={e => setClassYearFilter(e.target.value)}
-                  className="w-full rounded-md px-3 py-2 border border-gray-300 bg-white dark:bg-gray-700 dark:text-white text-sm"
-                >
-                  <option value="all">All Class Years</option>
-                  {classYears.map(cy => (
-                    <option key={cy.id} value={cy.id}>{cy.year_range}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Working Days</label>
-                <select
-                  value={workingDaysFilter}
-                  onChange={e => setWorkingDaysFilter(e.target.value)}
-                  className="w-full rounded-md px-3 py-2 border border-gray-300 bg-white dark:bg-gray-700 dark:text-white text-sm"
-                >
-                  <option value="all">All Working Days</option>
-                  {workingDays.map(wd => (
-                    <option key={wd.id} value={wd.id}>{wd.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Treatment</label>
-                <select
-                  value={treatmentFilter}
-                  onChange={e => setTreatmentFilter(e.target.value)}
-                  className="w-full rounded-md px-3 py-2 border border-gray-300 bg-white dark:bg-gray-700 dark:text-white text-sm"
-                >
-                  <option value="all">All Treatments</option>
-                  {treatments.map(t => (
-                    <option key={t.id} value={t.id}>{t.name}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="flex justify-between gap-2 mt-6">
-              <button
-                onClick={() => {
-                  setStatusFilter('all');
-                  setClassYearFilter('all');
-                  setWorkingDaysFilter('all');
-                  setTreatmentFilter('all');
-                  setIsMobileFilterModalOpen(false);
-                }}
-                className="px-4 py-2 rounded-md bg-gray-200 text-gray-800 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600"
-              >
-                Clear Filters
-              </button>
-              <button
-                onClick={() => setIsMobileFilterModalOpen(false)}
-                className="px-4 py-2 rounded-md bg-indigo-600 text-white hover:bg-indigo-700"
-              >
-                Apply Filters
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {/* MOBILE CARD LIST VIEW */}
-      {isMobile && (
-        <>
-          <div className="flex justify-end mb-2">
-            <button
-              className="flex items-center gap-1 px-3 py-1 rounded bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200"
-              onClick={() => setSortConfig(config => ({
-                column: 'start_date',
-                direction: config.direction === 'asc' ? 'desc' : 'asc'
-              }))}
-            >
-              Sort by Start Date
-              {sortConfig.column === 'start_date' && (
-                sortConfig.direction === 'asc' ? <ArrowUp className="inline h-4 w-4" /> : <ArrowDown className="inline h-4 w-4" />
-              )}
-            </button>
-          </div>
-          <div className="sm:hidden" ref={mobileCardListRef}>
-            {paginatedMobilePatients.length === 0 && !loading ? (
-              <div className="text-center py-8 text-gray-500">No patients found</div>
-            ) : (
-              paginatedMobilePatients.map((patient) => (
-                <PatientCard
-                  key={patient.id}
-                  patient={patient}
-                  doctorName={students.find(s => s.id === patient.student_id)?.name || 'Unassigned'}
-                  classYear={classYears.find(cy => cy.id === patient.class_year_id)?.year_range}
-                  treatmentName={treatments.find(t => t.id === patient.treatment_id)?.name}
-                  toothClassName={toothClasses.find(tc => tc.id === patient.tooth_class_id)?.name}
-                  onEdit={openEditModal}
-                  onDelete={handleDeletePatient}
-                  onInfo={openInfoModal}
-                  onNotes={openNotesModal}
-                  hasNotes={patientsWithNotes.has(patient.id)}
-                  onStatusChange={handleStatusChange}
-                />
-              ))
-            )}
-            {/* Pagination Controls for Mobile */}
-            {mobileTotalPages > 1 && (
-              <div className="flex flex-col gap-4 items-center justify-between px-4 py-5 bg-gray-50 dark:bg-gray-900 border-t border-gray-200 dark:border-gray-700 mt-4 rounded-lg shadow-sm">
-                <div className="flex items-center gap-4 w-full justify-center">
-                  <button
-                    onClick={() => setMobileCurrentPage(p => {
-                      const next = Math.max(1, p - 1);
-                      return next;
-                    })}
-                    disabled={mobileCurrentPage === 1}
-                    className="px-5 py-2 rounded-lg bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-600 disabled:opacity-50 text-base font-medium"
-                  >
-                    Previous
-                  </button>
-                  <span className="text-base text-gray-700 dark:text-gray-300 font-semibold">
-                    Page {mobileCurrentPage} of {mobileTotalPages}
-                  </span>
-                  <button
-                    onClick={() => setMobileCurrentPage(p => {
-                      const next = Math.min(mobileTotalPages, p + 1);
-                      return next;
-                    })}
-                    disabled={mobileCurrentPage === mobileTotalPages}
-                    className="px-5 py-2 rounded-lg bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-600 disabled:opacity-50 text-base font-medium"
-                  >
-                    Next
-                  </button>
-                </div>
-                <div className="flex items-center gap-3 w-full justify-center">
-                  <span className="text-base text-gray-700 dark:text-gray-300 font-medium">Cards per page:</span>
-                  <select
-                    value={mobileRowsPerPage}
-                    onChange={e => setMobileRowsPerPage(Number(e.target.value))}
-                    className="rounded-lg border-gray-300 text-base dark:bg-gray-700 dark:text-white px-3 py-2"
-                  >
-                    {[3, 5, 10, 20].map(size => (
-                      <option key={size} value={size}>{size}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            )}
-          </div>
-        </>
-      )}
 
       {/* Add Patient Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 overflow-auto bg-black bg-opacity-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+        <div className="modal-overlay">
+          <div className="card max-w-4xl w-full max-h-[90vh] overflow-y-auto">
             <div className="p-6">
               <div className="flex justify-between items-center mb-4">
                 <h2 className="text-xl font-bold text-gray-900 dark:text-white">Add New Patient</h2>
@@ -1498,31 +1158,31 @@ export function PatientsPage() {
               <form onSubmit={handleAddPatient} className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Ticket Number
                     </label>
                     <input
                       type="text"
                       value={newPatient.ticket_number}
                       onChange={(e) => setNewPatient({ ...newPatient, ticket_number: e.target.value })}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       placeholder="Enter ticket number"
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Patient Name
                     </label>
                     <input
                       type="text"
                       value={newPatient.name}
                       onChange={(e) => setNewPatient({ ...newPatient, name: e.target.value })}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       placeholder="Enter patient name"
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Age (Optional)
                     </label>
                     <input
@@ -1532,7 +1192,7 @@ export function PatientsPage() {
                         const value = e.target.value ? parseInt(e.target.value) : undefined;
                         setNewPatient({ ...newPatient, age: value });
                       }}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       placeholder="Age"
                       min="0"
                     />
@@ -1541,7 +1201,7 @@ export function PatientsPage() {
 
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Mobile Number
                     </label>
                     <input
@@ -1553,14 +1213,14 @@ export function PatientsPage() {
                           setNewPatient({ ...newPatient, mobile: value || null });
                         }
                       }}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       placeholder="Enter mobile number (optional)"
                       maxLength={11}
                     />
                     <p className="text-xs text-gray-500 mt-1">Mobile number must be exactly 11 digits if provided</p>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Payment <span className="text-red-500">*</span>
                     </label>
                     <select
@@ -1568,7 +1228,7 @@ export function PatientsPage() {
                       onChange={(e) => {
                         setNewPatient({ ...newPatient, payment: e.target.value as 'free' | 'economical' | 'unknown' | null });
                       }}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       required
                     >
                       <option value="">Select payment type</option>
@@ -1578,13 +1238,13 @@ export function PatientsPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Class Year
                     </label>
                     <select
                       value={newPatient.class_year_id || ''}
                       onChange={e => setNewPatient({ ...newPatient, class_year_id: e.target.value, student_id: '' })}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       required
                     >
                       <option value="">Select class year</option>
@@ -1594,7 +1254,7 @@ export function PatientsPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Working Days
                     </label>
                     <select
@@ -1602,7 +1262,7 @@ export function PatientsPage() {
                       onChange={(e) => {
                         setNewPatient({ ...newPatient, working_days_id: e.target.value, student_id: '' });
                       }}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                     >
                       <option value="">Select working days</option>
                       {workingDays.map((wd) => (
@@ -1615,7 +1275,7 @@ export function PatientsPage() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     Assigned Student
                   </label>
                   <div className="relative">
@@ -1631,15 +1291,15 @@ export function PatientsPage() {
                           }
                         }}
                         onClick={() => setIsStudentDropdownOpen(true)}
-                        className="w-full p-2 pl-8 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                        className="input ps-8"
                       />
-                      <div className="absolute inset-y-0 left-0 flex items-center pl-2 pointer-events-none">
+                      <div className="absolute inset-y-0 start-0 flex items-center ps-2 pointer-events-none">
                         <Search size={16} className="text-gray-400" />
                       </div>
                       <button
                         type="button"
                         onClick={() => setIsStudentDropdownOpen(!isStudentDropdownOpen)}
-                        className="p-2 border border-l-0 rounded-r-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                        className="p-2 border border-s-0 rounded-e-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
                       >
                         {isStudentDropdownOpen ? <X size={16} /> : <Search size={16} />}
                       </button>
@@ -1681,7 +1341,7 @@ export function PatientsPage() {
                         <select
                           value={tt.treatment_id}
                           onChange={e => updateToothTreatment(idx, 'treatment_id', e.target.value)}
-                          className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                          className="input"
                         >
                           <option value="">Select treatment</option>
                           {treatments.map(t => (
@@ -1714,7 +1374,7 @@ export function PatientsPage() {
                         <select
                           value={tt.tooth_class_id}
                           onChange={e => updateToothTreatment(idx, 'tooth_class_id', e.target.value)}
-                          className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                          className="input"
                         >
                           <option value="">Select tooth class</option>
                           {toothClasses.map(tc => (
@@ -1736,9 +1396,9 @@ export function PatientsPage() {
                   <button
                     type="button"
                     onClick={addToothTreatment}
-                    className="flex items-center justify-center px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors duration-200"
+                    className="btn btn-primary flex justify-center"
                   >
-                    <Plus className="h-5 w-5 mr-2" />
+                    <Plus className="h-4 w-4" />
                     Add Treatment
                   </button>
                 </div>
@@ -1746,9 +1406,9 @@ export function PatientsPage() {
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    className="flex items-center justify-center px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors duration-200"
+                    className="btn btn-primary flex justify-center"
                   >
-                    <Plus className="h-5 w-5 mr-2" />
+                    <Plus className="h-4 w-4" />
                     Add Patient
                   </button>
                 </div>
@@ -1760,8 +1420,8 @@ export function PatientsPage() {
 
       {/* Edit Patient Modal */}
       {editPatient && (
-        <div className="fixed inset-0 z-50 overflow-auto bg-black bg-opacity-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+        <div className="modal-overlay">
+          <div className="card max-w-4xl w-full max-h-[90vh] overflow-y-auto">
             <div className="p-6">
               <div className="flex justify-between items-center mb-4">
                 <h2 className="text-xl font-bold text-gray-900 dark:text-white">Edit Patient</h2>
@@ -1785,27 +1445,27 @@ export function PatientsPage() {
               >
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Ticket Number
                     </label>
                     <input
                       type="text"
                       value={editPatient.ticket_number}
                       onChange={(e) => setEditPatient({ ...editPatient, ticket_number: e.target.value })}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       placeholder="Enter ticket number"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Patient Name
                     </label>
                     <input
                       type="text"
                       value={editPatient.name}
                       onChange={(e) => setEditPatient({ ...editPatient, name: e.target.value })}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       placeholder="Enter patient name"
                     />
                   </div>
@@ -1813,7 +1473,7 @@ export function PatientsPage() {
 
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Mobile Number
                     </label>
                     <input
@@ -1826,7 +1486,7 @@ export function PatientsPage() {
                           setEditPatient({ ...editPatient, mobile: value || null });
                         }
                       }}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       placeholder="Enter mobile number (optional)"
                       maxLength={11}
                     />
@@ -1834,7 +1494,7 @@ export function PatientsPage() {
                   </div>
 
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Age (Optional)
                     </label>
                     <input
@@ -1844,7 +1504,7 @@ export function PatientsPage() {
                         const value = e.target.value ? parseInt(e.target.value) : undefined;
                         setEditPatient({ ...editPatient, age: value });
                       }}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       placeholder="Age"
                       min="0"
                     />
@@ -1853,19 +1513,19 @@ export function PatientsPage() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Currently assigned to
                     </label>
                     <input
                       type="text"
                       value={editPatient.student?.name || 'No doctor assigned'}
                       readOnly
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Assigned Student
                     </label>
                     <div className="relative">
@@ -1881,15 +1541,15 @@ export function PatientsPage() {
                             }
                           }}
                           onClick={() => setIsStudentDropdownOpen(true)}
-                          className="w-full p-2 pl-8 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                          className="input ps-8"
                         />
-                        <div className="absolute inset-y-0 left-0 flex items-center pl-2 pointer-events-none">
+                        <div className="absolute inset-y-0 start-0 flex items-center ps-2 pointer-events-none">
                           <Search size={16} className="text-gray-400" />
                         </div>
                         <button
                           type="button"
                           onClick={() => setIsStudentDropdownOpen(!isStudentDropdownOpen)}
-                          className="p-2 border border-l-0 rounded-r-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                          className="p-2 border border-s-0 rounded-e-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
                         >
                           {isStudentDropdownOpen ? <X size={16} /> : <Search size={16} />}
                         </button>
@@ -1925,13 +1585,13 @@ export function PatientsPage() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Status
                     </label>
                     <select
                       value={editPatient.status}
                       onChange={(e) => setEditPatient({ ...editPatient, status: e.target.value as Patient['status'] })}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                     >
                       <option value="pending">Pending</option>
                       <option value="in_progress">In Progress</option>
@@ -1943,26 +1603,26 @@ export function PatientsPage() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Start Date
                     </label>
                     <input
                       type="date"
                       value={editPatient.start_date || ''}
                       onChange={(e) => setEditPatient({ ...editPatient, start_date: e.target.value || null })}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       End Date
                     </label>
                     <input
                       type="date"
                       value={editPatient.end_date || ''}
                       onChange={(e) => setEditPatient({ ...editPatient, end_date: e.target.value || null })}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                     />
                   </div>
                 </div>
@@ -1993,7 +1653,7 @@ export function PatientsPage() {
                   <button
                     type="submit"
                     onClick={() => setIsDeliberateSubmit(true)}
-                    className="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors duration-200"
+                    className="btn btn-primary"
                   >
                     Update Patient
                   </button>
@@ -2004,65 +1664,10 @@ export function PatientsPage() {
         </div>
       )}
 
-      {/* Filter Columns Modal */}
-      {isFilterModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white dark:bg-gray-800 rounded-lg p-6 w-full max-w-md mx-4">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Filter Columns</h3>
-              <button
-                onClick={() => setIsFilterModalOpen(false)}
-                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-              >
-                <X className="h-6 w-6" />
-              </button>
-            </div>
-
-            <div className="space-y-4 max-h-80 overflow-y-auto">
-              {availableColumns.map((column) => (
-                <label key={column.id} className="flex items-center space-x-3">
-                  <input
-                    type="checkbox"
-                    checked={selectedColumns.includes(column.id)}
-                    onChange={(e) => {
-                      if (e.target.checked) {
-                        setSelectedColumns([...selectedColumns, column.id]);
-                      } else {
-                        setSelectedColumns(selectedColumns.filter(c => c !== column.id));
-                      }
-                    }}
-                    className="rounded border-gray-300 text-indigo-600 focus:ring-2 focus:ring-indigo-500"
-                  />
-                  <span className="text-gray-700 dark:text-gray-300">{column.label}</span>
-                </label>
-              ))}
-            </div>
-
-            <div className="flex justify-between mt-6">
-              <button
-                onClick={() => {
-                  // Select all columns
-                  setSelectedColumns(availableColumns.map(col => col.id));
-                }}
-                className="px-4 py-2 bg-gray-200 text-gray-800 rounded-md hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
-              >
-                Select All
-              </button>
-              <button
-                onClick={() => setIsFilterModalOpen(false)}
-                className="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700"
-              >
-                Apply Filters
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Patient Info Modal */}
       {isInfoModalOpen && selectedPatient && (
-        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-3 z-50 transition-opacity duration-300 overflow-y-auto">
-          <div className="bg-white dark:bg-gray-800 rounded-xl p-4 sm:p-6 w-full max-w-lg mx-2 sm:mx-4 shadow-2xl transform transition-transform duration-300 scale-100 my-4">
+        <div className="modal-overlay">
+          <div className="card p-4 sm:p-6 w-full max-w-lg mx-2 sm:mx-4 transform scale-100 my-4">
             <div className="flex justify-between items-center border-b dark:border-gray-700 pb-3 mb-4">
               <h2 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white">Patient Details</h2>
               <button
@@ -2074,7 +1679,7 @@ export function PatientsPage() {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 max-h-[60vh] overflow-y-auto pr-1">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 max-h-[60vh] overflow-y-auto pe-1">
               <div className="space-y-3 sm:space-y-4">
                 <div>
                   <label className="block text-xs sm:text-sm font-medium text-gray-500 dark:text-gray-400 mb-1">Ticket Number</label>
@@ -2182,7 +1787,7 @@ export function PatientsPage() {
             <div className="flex justify-end mt-6 pt-4 border-t dark:border-gray-700">
               <button
                 onClick={() => setIsInfoModalOpen(false)}
-                className="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors duration-200"
+                className="btn btn-primary"
               >
                 Close
               </button>
@@ -2192,10 +1797,10 @@ export function PatientsPage() {
       )}
       {/* Notes Modal */}
       {isNotesModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-40">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-lg p-6 w-full max-w-md relative text-white">
+        <div className="modal-overlay">
+          <div className="card p-6 w-full max-w-md relative text-white">
             <button
-              className="absolute top-2 right-2 text-gray-300 hover:text-gray-100"
+              className="absolute top-2 end-2 text-gray-300 hover:text-gray-100"
               onClick={closeNotesModal}
             >
               <span aria-hidden="true">&times;</span>
@@ -2237,7 +1842,7 @@ export function PatientsPage() {
                         </>
                       )}
                     </div>
-                    <div className="flex gap-2 ml-2">
+                    <div className="flex gap-2 ms-2">
                       {editingNoteId !== note.id && (
                         <button
                           className="text-indigo-400 hover:text-indigo-600 transition-colors text-xs"
@@ -2258,14 +1863,14 @@ export function PatientsPage() {
             <div className="flex gap-2">
               <input
                 type="text"
-                className="flex-1 border rounded-md px-2 py-1 text-sm dark:bg-gray-700 dark:text-white bg-gray-900 text-white"
+                className="input flex-1"
                 placeholder="Add a note..."
                 value={newNote}
                 onChange={e => setNewNote(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') handleAddNote(); }}
               />
               <button
-                className="bg-blue-500 text-white px-3 py-1 rounded-md hover:bg-blue-600"
+                className="btn btn-primary btn-sm"
                 onClick={handleAddNote}
               >
                 Add
@@ -2275,121 +1880,101 @@ export function PatientsPage() {
         </div>
       )}
 
-      {/* Filters Modal */}
-      {isFiltersModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-xl w-full max-w-md mx-4">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Filter Patients</h3>
-              <button
-                onClick={() => setIsFiltersModalOpen(false)}
-                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-              >
-                <X className="h-6 w-6" />
-              </button>
+      {/* Column picker */}
+      <Modal
+        open={isFilterModalOpen}
+        onClose={() => setIsFilterModalOpen(false)}
+        title={t('Columns')}
+        icon={<Columns3 className="h-[18px] w-[18px]" />}
+        size="sm"
+        footer={
+          <>
+            <button className="btn btn-ghost sm:me-auto" onClick={() => setSelectedColumns(availableColumns.map((c) => c.id))}>{t('Show all')}</button>
+            <button className="btn btn-primary" onClick={() => setIsFilterModalOpen(false)}>{t('Apply')}</button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+          {availableColumns.map((column) => (
+            <label key={column.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-sm text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-800">
+              <input
+                type="checkbox"
+                className="h-4 w-4"
+                checked={selectedColumns.includes(column.id)}
+                disabled={column.id === 'name'}
+                onChange={(e) => setSelectedColumns(e.target.checked ? [...selectedColumns, column.id] : selectedColumns.filter((c) => c !== column.id))}
+              />
+              {patientColumnLabel(column.id)}
+            </label>
+          ))}
+        </div>
+      </Modal>
+
+      {/* Filters */}
+      <Modal
+        open={isFiltersModalOpen}
+        onClose={() => setIsFiltersModalOpen(false)}
+        title={t('Filters')}
+        icon={<SlidersHorizontal className="h-[18px] w-[18px]" />}
+        size="lg"
+        footer={
+          <>
+            <button className="btn btn-ghost sm:me-auto" onClick={resetPatientFilters}>{t('Clear all')}</button>
+            <button className="btn btn-primary" onClick={() => setIsFiltersModalOpen(false)}>
+              {language === 'ar' ? `عرض ${sortedPatients.length} مريض` : `Show ${sortedPatients.length} patients`}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-5">
+          <Field label={t('status')}>
+            <div className="flex flex-wrap gap-2">
+              {['pending', 'in_progress', 'completed', 'cancelled'].map((status) => {
+                const on = statusFilter.includes(status);
+                return (
+                  <button
+                    key={status}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => setStatusFilter(on ? statusFilter.filter((s) => s !== status) : [...statusFilter, status])}
+                    className={`badge cursor-pointer gap-1.5 px-3 py-1.5 text-sm ${on ? 'badge-info ring-1 ring-brand-400' : 'badge-neutral'}`}
+                  >
+                    {on && <CheckCircle2 className="h-3.5 w-3.5" />}
+                    {t(status)}
+                  </button>
+                );
+              })}
             </div>
-
-            <div className="space-y-4">
-              {/* Status Filter */}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Status
-                </label>
-                <div className="flex flex-wrap gap-2">
-                  {['pending', 'in_progress', 'completed', 'cancelled'].map(status => (
-                    <label key={status} className="flex items-center gap-1 text-sm dark:text-white">
-                      <input
-                        type="checkbox"
-                        checked={statusFilter.includes(status)}
-                        onChange={e => {
-                          if (e.target.checked) {
-                            setStatusFilter([...statusFilter, status]);
-                          } else {
-                            setStatusFilter(statusFilter.filter(s => s !== status));
-                          }
-                        }}
-                        className="accent-indigo-600"
-                      />
-                      {status.charAt(0).toUpperCase() + status.slice(1).replace('_', ' ')}
-                    </label>
-                  ))}
-                </div>
-              </div>
-
-              {/* Class Year Filter */}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Class Year
-                </label>
-                <select
-                  value={classYearFilter}
-                  onChange={e => setClassYearFilter(e.target.value)}
-                  className="w-full rounded-md px-3 py-2 border border-gray-300 bg-white dark:bg-gray-700 dark:text-white dark:border-gray-600 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-                >
-                  <option value="all">All Class Years</option>
-                  {classYears.map(cy => (
-                    <option key={cy.id} value={cy.id}>{cy.year_range}</option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Working Days Filter */}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Working Days
-                </label>
-                <select
-                  value={workingDaysFilter}
-                  onChange={e => setWorkingDaysFilter(e.target.value)}
-                  className="w-full rounded-md px-3 py-2 border border-gray-300 bg-white dark:bg-gray-700 dark:text-white dark:border-gray-600 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-                >
-                  <option value="all">All Working Days</option>
-                  {workingDays.map(wd => (
-                    <option key={wd.id} value={wd.id}>{wd.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Treatment Filter */}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Treatment
-                </label>
-                <select
-                  value={treatmentFilter}
-                  onChange={e => setTreatmentFilter(e.target.value)}
-                  className="w-full rounded-md px-3 py-2 border border-gray-300 bg-white dark:bg-gray-700 dark:text-white dark:border-gray-600 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-                >
-                  <option value="all">All Treatments</option>
-                  {treatments.map(t => (
-                    <option key={t.id} value={t.id}>{t.name}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="flex justify-between mt-6">
-              <button
-                onClick={() => {
-                  setStatusFilter('in_progress');
-                  setClassYearFilter('all');
-                  setWorkingDaysFilter('all');
-                  setTreatmentFilter('all');
-                }}
-                className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600"
-              >
-                Reset Filters
-              </button>
-              <button
-                onClick={() => setIsFiltersModalOpen(false)}
-                className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700"
-              >
-                Apply Filters
-              </button>
-            </div>
+            <p className="hint">{tr('None selected shows every status.', 'عدم اختيار أي حالة يعرض كل الحالات.')}</p>
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label={tr('Started from', 'بدأ من')}>
+              <input type="date" className="input" value={dateRange.start} max={dateRange.end || undefined} onChange={(e) => { setDateRange((r) => ({ ...r, start: e.target.value })); setMonthFilter(''); }} />
+            </Field>
+            <Field label={tr('Started until', 'بدأ حتى')}>
+              <input type="date" className="input" value={dateRange.end} min={dateRange.start || undefined} onChange={(e) => { setDateRange((r) => ({ ...r, end: e.target.value })); setMonthFilter(''); }} />
+            </Field>
+            <Field label={tr('Class year', 'السنة الدراسية')}>
+              <select value={classYearFilter} onChange={(e) => setClassYearFilter(e.target.value)} className="input">
+                <option value="all">{t('All')}</option>
+                {classYears.map((cy) => <option key={cy.id} value={cy.id}>{cy.year_range}</option>)}
+              </select>
+            </Field>
+            <Field label={tr('Working days', 'أيام العمل')}>
+              <select value={workingDaysFilter} onChange={(e) => setWorkingDaysFilter(e.target.value)} className="input">
+                <option value="all">{t('All')}</option>
+                {workingDays.map((wd) => <option key={wd.id} value={wd.id}>{wd.name}</option>)}
+              </select>
+            </Field>
+            <Field label={tr('Treatment', 'العلاج')} className="sm:col-span-2">
+              <select value={treatmentFilter} onChange={(e) => setTreatmentFilter(e.target.value)} className="input">
+                <option value="all">{t('All')}</option>
+                {treatments.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              </select>
+            </Field>
           </div>
         </div>
-      )}
+      </Modal>
     </div>
   );
 }

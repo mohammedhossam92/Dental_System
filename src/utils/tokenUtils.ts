@@ -191,6 +191,7 @@ export function verifyOrgToken(tokenOrId: string | null | undefined): TokenVerif
       expiresAt: null,
       type: 'doc_reg',
       classYearId: null,
+      registrationStartDate: null,
       error: 'INVALID',
     };
   }

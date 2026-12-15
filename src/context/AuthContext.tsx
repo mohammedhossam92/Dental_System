@@ -1,9 +1,11 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { User } from '@supabase/supabase-js';
+import type { User } from '@supabase/supabase-js';
+import { supabase } from '../lib/supabase';
 import { getCurrentUser, signIn, signOut, signUp, SignUpData, SignInData } from '../lib/auth';
 
 type AuthContextType = {
   user: User | null;
+  /** True only while the initial session is being restored. */
   loading: boolean;
   error: Error | null;
   isAdmin: boolean;
@@ -19,84 +21,69 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [organizationId, setOrganizationId] = useState<string | null>(null);
 
   useEffect(() => {
-    checkUser();
-  }, []);
+    let active = true;
+    getCurrentUser()
+      .then((u) => active && setUser(u))
+      .catch((e) => active && setError(e as Error))
+      .finally(() => active && setLoading(false));
 
-  async function checkUser() {
-    try {
-      const user = await getCurrentUser();
-      setUser(user);
-      setIsAdmin(user?.user_metadata?.role === 'admin' || false);
-      setOrganizationId(user?.user_metadata?.organization_id || null);
-    } catch (error) {
-      console.error('Error checking user:', error);
-      setError(error as Error);
-    } finally {
-      setLoading(false);
-    }
-  }
+    // Keep every tab in step: sign-out elsewhere, token refresh and expiry.
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (event === 'SIGNED_OUT') setUser(null);
+      else if (session?.user) setUser(session.user);
+    });
+    return () => {
+      active = false;
+      data.subscription.unsubscribe();
+    };
+  }, []);
 
   async function handleSignUp(data: SignUpData) {
     try {
-      setLoading(true);
+      setError(null);
       await signUp(data);
-      await checkUser();
-    } catch (error) {
-      setError(error as Error);
-      throw error;
-    } finally {
-      setLoading(false);
+      setUser(await getCurrentUser());
+    } catch (e) {
+      setError(e as Error);
+      throw e;
     }
   }
 
   async function handleSignIn(data: SignInData) {
     try {
-      setLoading(true);
+      setError(null);
       await signIn(data);
-      await checkUser();
-    } catch (error) {
-      setError(error as Error);
-      throw error;
-    } finally {
-      setLoading(false);
+      setUser(await getCurrentUser());
+    } catch (e) {
+      setError(e as Error);
+      throw e;
     }
   }
 
   async function handleSignOut() {
     try {
-      setLoading(true);
       await signOut();
-      setUser(null);
-      setIsAdmin(false);
-      setOrganizationId(null);
-    } catch (error) {
-      setError(error as Error);
-      throw error;
     } finally {
-      setLoading(false);
+      // Even if the network call fails, the local session is gone.
+      setUser(null);
     }
   }
 
-  const value = {
+  const value: AuthContextType = {
     user,
     loading,
     error,
-    isAdmin,
-    organizationId,
+    isAdmin: user?.user_metadata?.role === 'admin',
+    organizationId: user?.user_metadata?.organization_id || null,
     signUp: handleSignUp,
     signIn: handleSignIn,
-    signOut: handleSignOut
+    signOut: handleSignOut,
   };
 
-  return (
-    <AuthContext.Provider value={value}>
-      {children}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
@@ -107,12 +94,3 @@ export function useAuth() {
   return context;
 }
 export { AuthContext };
-
-type User = {
-  user_metadata: {
-    name?: string;
-    username?: string;
-    role?: string;
-    organization_id?: string;
-  };
-};

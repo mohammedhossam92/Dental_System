@@ -55,7 +55,7 @@ export const DentalChartPicker: React.FC<DentalChartPickerProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50" onClick={handleModalClick}>
+    <div className="modal-overlay" onClick={handleModalClick}>
       <div className={`bg-white dark:bg-gray-800 rounded-lg shadow-xl p-4 w-full ${mode === 'adult' ? 'max-w-4xl' : 'max-w-md sm:max-w-lg md:max-w-xl'}`}>
         <div className="flex justify-between items-center mb-2">
           <h2 className="text-base sm:text-lg font-bold">Select Tooth Number (ISO 3950)</h2>
@@ -86,8 +86,8 @@ export const DentalChartPicker: React.FC<DentalChartPickerProps> = ({
         {/* Top Arch */}
         <div className="mb-2 w-full">
           <div className="flex justify-between px-2 sm:px-6 text-xs text-gray-500 dark:text-gray-300 w-full">
-            <span className="truncate w-1/2 text-left">{quadrantLabels[0]}</span>
-            <span className="truncate w-1/2 text-right">{quadrantLabels[1]}</span>
+            <span className="truncate w-1/2 text-start">{quadrantLabels[0]}</span>
+            <span className="truncate w-1/2 text-end">{quadrantLabels[1]}</span>
           </div>
           <div
             className={`w-full ${mode === 'adult' ? 'overflow-x-auto min-w-0' : ''}`}
@@ -112,7 +112,7 @@ export const DentalChartPicker: React.FC<DentalChartPickerProps> = ({
   // Quadrant 1: UR (blue)
 
   // Insert gap after 11 if next is 21 (UR to UL center)
-  if (mode === 'adult' && tooth === 11 && arr[idx + 1] === 21) {
+  if (mode === 'adult' && Number(tooth) === 11 && Number(arr[idx + 1]) === 21) {
     return [
       <button
         key={tooth}
@@ -121,7 +121,7 @@ export const DentalChartPicker: React.FC<DentalChartPickerProps> = ({
       >
         {tooth}
       </button>,
-      <div key="gap-11-21" className="border-l-2 border-white h-8 sm:h-12 mx-2 flex-shrink-0" />
+      <div key="gap-11-21" className="border-s-2 border-white h-8 sm:h-12 mx-2 flex-shrink-0" />
     ];
   }
   return (
@@ -151,9 +151,9 @@ export const DentalChartPicker: React.FC<DentalChartPickerProps> = ({
   // Quadrant 2: UL (green)
 
   // Insert gap after 21 if previous was 11 (UL after UR)
-  if (mode === 'adult' && tooth === 21 && arr[idx - 1] === 11) {
+  if (mode === 'adult' && Number(tooth) === 21 && Number(arr[idx - 1]) === 11) {
     return [
-      <div key="gap-11-21" className="border-l-2 border-white h-8 sm:h-12 mx-2 flex-shrink-0" />,
+      <div key="gap-11-21" className="border-s-2 border-white h-8 sm:h-12 mx-2 flex-shrink-0" />,
       <button
         key={tooth}
         className={`w-6 h-6 text-[10px] sm:w-10 sm:h-10 sm:text-lg rounded hover:bg-indigo-200 dark:hover:bg-indigo-600 focus:outline-none font-semibold flex items-center justify-center ${color} ${selectedTooth === tooth ? 'ring-2 ring-indigo-600' : ''}`}
@@ -183,8 +183,8 @@ export const DentalChartPicker: React.FC<DentalChartPickerProps> = ({
         {/* Bottom Arch */}
         <div className="mb-2 w-full">
           <div className="flex justify-between px-2 sm:px-6 text-xs text-gray-500 dark:text-gray-300 w-full">
-            <span className="truncate w-1/2 text-left">{quadrantLabels[2]}</span>
-            <span className="truncate w-1/2 text-right">{quadrantLabels[3]}</span>
+            <span className="truncate w-1/2 text-start">{quadrantLabels[2]}</span>
+            <span className="truncate w-1/2 text-end">{quadrantLabels[3]}</span>
           </div>
           <div
             className={`w-full ${mode === 'adult' ? 'overflow-x-auto min-w-0' : ''}`}
@@ -211,7 +211,7 @@ export const DentalChartPicker: React.FC<DentalChartPickerProps> = ({
   // Quadrant 4: LR (purple)
 
                      // Insert gap after 41 if next is 31 (LR to LL center)
-                     if (tooth === 41 && arr[idx + 1] === 31) {
+                     if (Number(tooth) === 41 && Number(arr[idx + 1]) === 31) {
                        return [
                          <button
                            key={tooth}
@@ -220,7 +220,7 @@ export const DentalChartPicker: React.FC<DentalChartPickerProps> = ({
                          >
                            {tooth}
                          </button>,
-                         <div key="gap-41-31" className="border-l-2 border-white h-8 sm:h-12 mx-2 flex-shrink-0" />
+                         <div key="gap-41-31" className="border-s-2 border-white h-8 sm:h-12 mx-2 flex-shrink-0" />
                        ];
                      }
                      return (
@@ -272,7 +272,7 @@ export const DentalChartPicker: React.FC<DentalChartPickerProps> = ({
   // Quadrant 3: LL (pink)
 
   // Insert gap after 31 if next is 41 (LL to LR center)
-  if (mode === 'adult' && tooth === 31 && arr[idx + 1] === 41) {
+  if (mode === 'adult' && Number(tooth) === 31 && Number(arr[idx + 1]) === 41) {
     return [
       <button
         key={tooth}

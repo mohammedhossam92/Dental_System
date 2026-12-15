@@ -1,4 +1,3 @@
-import { createClient } from '@supabase/supabase-js';
 import { supabase } from './supabase';
 
 export type SignUpData = {
@@ -58,13 +57,8 @@ export async function signUp({ email, password, name, inviteCode }: SignUpData) 
 
 export async function signIn({ email, password }: SignInData) {
   try {
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-      options: {
-        persistSession: true // Enable persistent sessions
-      }
-    });
+    // Sessions persist by default (configured on the client in lib/supabase.ts).
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
 
     if (error) {
       throw error;
@@ -93,10 +87,7 @@ export async function getCurrentUser() {
   // First check for active session
   const { data: { session } } = await supabase.auth.getSession();
   
-  if (!session) {
-    console.log('No active session found');
-    return null;
-  }
+  if (!session) return null;
 
   try {
     const { data: { user }, error } = await supabase.auth.getUser();

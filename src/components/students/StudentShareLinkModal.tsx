@@ -173,9 +173,9 @@ export function StudentShareLinkModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
+    <div className="modal-overlay">
       <div
-        className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-100 dark:border-gray-700 transition-all flex flex-col max-h-[92dvh] sm:max-h-[90vh]"
+        className="card w-full max-w-lg overflow-hidden border-gray-100 flex flex-col max-h-[92dvh] sm:max-h-[90vh]"
         dir={language === 'ar' ? 'rtl' : 'ltr'}
       >
         {/* Header */}
@@ -256,7 +256,7 @@ export function StudentShareLinkModal({
               <select
                 value={selectedClassYearId}
                 onChange={(e) => setSelectedClassYearId(e.target.value)}
-                className="w-full p-2.5 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-gray-700 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none shadow-sm"
+                className="input text-xs h-8"
               >
                 {classYears.map((cy) => (
                   <option key={cy.id} value={cy.id}>
@@ -281,7 +281,7 @@ export function StudentShareLinkModal({
                 type="date"
                 value={registrationStartDate}
                 onChange={(e) => setRegistrationStartDate(e.target.value)}
-                className="w-full p-2.5 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-gray-700 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none shadow-sm"
+                className="input text-xs h-8"
               />
               <p className="text-[10.5px] text-indigo-700/80 dark:text-indigo-300/80 mt-1">
                 {language === 'ar'
@@ -388,7 +388,7 @@ export function StudentShareLinkModal({
                   href={registrationUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center justify-center gap-2 py-2 sm:py-2.5 px-4 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-200 rounded-xl font-bold text-xs transition-colors"
+                  className="btn btn-secondary btn-sm flex justify-center"
                 >
                   <ExternalLink className="w-3.5 h-3.5 text-gray-500 dark:text-gray-400" />
                   <span>{language === 'ar' ? 'معاينة الاستمارة' : 'Preview Form'}</span>
@@ -434,14 +434,14 @@ export function StudentShareLinkModal({
                   rows={5}
                   value={whatsappMsg}
                   onChange={(e) => setWhatsappMsg(e.target.value)}
-                  className="w-full p-2.5 sm:p-3 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs text-gray-800 dark:text-gray-200 focus:ring-2 focus:ring-emerald-500 focus:outline-none leading-relaxed"
+                  className="input text-xs"
                 />
               </div>
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-3">
                 <button
                   onClick={handleOpenWhatsApp}
-                  className="flex-1 flex items-center justify-center gap-2 py-2.5 sm:py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs sm:text-sm shadow-md shadow-emerald-600/25 active:scale-98 transition-all"
+                  className="btn btn-success btn-sm flex-1 flex justify-center"
                 >
                   <WhatsAppIcon className="w-4 h-4 sm:w-5 sm:h-5" />
                   <span>{language === 'ar' ? 'إرسال الرسالة إلى واتساب' : 'Open WhatsApp'}</span>
@@ -494,7 +494,7 @@ export function StudentShareLinkModal({
               <div className="flex justify-center gap-3">
                 <button
                   onClick={handleDownloadQr}
-                  className="inline-flex items-center gap-2 py-2 sm:py-2.5 px-4 sm:px-5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold text-xs shadow-md shadow-purple-600/20 active:scale-95 transition-all"
+                  className="btn btn-primary btn-sm inline-flex"
                 >
                   <QrCode className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   <span>{language === 'ar' ? 'تحميل صورة الـ QR' : 'Download QR Image'}</span>
@@ -518,7 +518,7 @@ export function StudentShareLinkModal({
         <div className="px-4 sm:px-6 py-3 sm:py-4 bg-gray-50 dark:bg-gray-800/80 border-t border-gray-100 dark:border-gray-700 flex justify-end shrink-0">
           <button
             onClick={onClose}
-            className="w-full sm:w-auto px-5 py-2 text-xs font-bold text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 hover:bg-gray-100 dark:hover:bg-gray-600 border border-gray-200 dark:border-gray-600 rounded-xl transition-colors shadow-sm text-center"
+            className="btn btn-secondary btn-sm w-full sm:w-auto"
           >
             {language === 'ar' ? 'إغلاق' : 'Close'}
           </button>

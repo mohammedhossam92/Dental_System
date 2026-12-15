@@ -1,18 +1,21 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Plus, Upload, Search, X, Filter, Edit, Trash2, Info, ChevronDown, ArrowUp, ArrowDown, Download, FileText, MessageSquare, CalendarX, Calendar, AlertTriangle, Layers, FileCheck, CheckCircle2, XCircle, Clock, Share2, CreditCard } from 'lucide-react';
+import { Plus, Upload, X, Edit, Trash2, Info, ChevronDown, ArrowUp, ArrowDown, Download, FileText, CalendarX, Calendar, Layers, FileCheck, Share2, ArrowUpDown, Columns3, FileSpreadsheet, GraduationCap, SlidersHorizontal, UserPlus } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import type { Student, WorkingDays, ClassYear, StudentWithDetails, Patient, Treatment, ToothClass, StudentRegistrationPeriod, StudentNote, StudentAbsence, StudentAbsenceExcuse } from '../types';
 import * as XLSX from 'xlsx';
 import { useAuth } from '../context/AuthContext';
-import Swal from 'sweetalert2';
+import Swal from '../lib/swal';
 import { DentalChartPicker } from '../components/DentalChartPicker';
 import { useLanguage } from '../context/LanguageContext';
 import { formatWhatsAppUrl, cleanPhoneNumber, isValid11DigitPhone } from '../utils/phoneUtils';
-import { extractBirthDateFromNationalId, calculateAge, formatDate } from '../utils/doctorUtils';
+import { extractBirthDateFromNationalId, calculateAge } from '../utils/doctorUtils';
 import { StudentShareLinkModal } from '../components/students/StudentShareLinkModal';
+import { Avatar, Badge, CapacityPill, CountDot, EmptyState, Field, Menu, MenuDivider, MenuLabel, Modal, PageHeader, Pagination, RegistrationBadge, SearchInput, Segmented, TableSkeleton } from '../components/ui';
+import { fetchAll } from '../lib/fetchAll';
+import { daysUntil, excelCellToISODate, formatDay } from '../lib/dates';
 
-type StudentForm = Omit<Student, 'id' | 'patients_in_progress' | 'patients_completed' | 'created_at' | 'is_available'>;
+type StudentForm = Omit<Student, 'id' | 'patients_in_progress' | 'patients_completed' | 'created_at' | 'is_available' | 'unregistered_at'> & { unregistered_at?: string | null };
 
 const toDateInputValue = (date: string | null | undefined) => date ? date.split('T')[0] : '';
 
@@ -24,137 +27,8 @@ function WhatsAppIcon({ className = "h-5 w-5" }: { className?: string }) {
   );
 }
 
-// StudentCard component OUTSIDE StudentsPage
-function StudentCard({ student, workingDays, classYears, handleEdit, handleDelete, openInfoModal, openAddPatientModal, openNotesModal, openAbsenceModal, hasNotes, absenceStats }: {
-  student: Student,
-  workingDays: WorkingDays[],
-  classYears: ClassYear[],
-  handleEdit: (student: Student) => void,
-  handleDelete: (id: string) => void,
-  openInfoModal: (student: Student) => void,
-  openAddPatientModal: (student: Student) => void,
-  openNotesModal: (student: Student) => void,
-  openAbsenceModal?: (student: Student) => void,
-  hasNotes?: boolean,
-  absenceStats?: { count: number; totalWeight: number },
-}) {
-  const [showMore, setShowMore] = React.useState(false);
-
-  // Function to determine color based on patient count ratio
-  const getPatientCountColor = () => {
-    if (student.registration_status !== 'registered') return 'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200';
-
-    const patientsInProgress = student.patients_in_progress || 0;
-    const limit = (student as StudentWithDetails).effective_limit || 2;
-
-    // Calculate ratio (0 to 1)
-    const ratio = patientsInProgress / limit;
-
-    if (ratio === 0) return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200'; // Available (0/limit)
-    if (ratio < 0.5) return 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200'; // Less than half (1/3, etc)
-    if (ratio < 1) return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200'; // More than half but not full (2/3, etc)
-    return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'; // Full (limit/limit)
-  };
-
-  return (
-    <div className="bg-white dark:bg-gray-800 rounded-lg shadow p-4 mb-3 mx-1 border border-gray-200 dark:border-gray-700">
-      <div className="flex justify-between items-center">
-        <div>
-          <div className="font-bold text-lg text-gray-900 dark:text-white">{student.name}</div>
-          <div className="flex items-center gap-2 mt-0.5">
-            <span className="text-sm text-gray-500 dark:text-gray-300">{student.mobile}</span>
-            {student.mobile && (
-              <a
-                href={formatWhatsAppUrl(student.mobile)}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="Contact via WhatsApp"
-                className="text-emerald-500 hover:text-emerald-600 transition-colors p-0.5"
-              >
-                <WhatsAppIcon className="h-4 w-4" />
-              </a>
-            )}
-          </div>
-          <div className="text-xs text-gray-400">{student.university} | {student.city}</div>
-        </div>
-        <div className="flex flex-col gap-2 items-end">
-          <div className="flex items-center gap-1.5">
-            {openAbsenceModal && (
-              <button
-                onClick={() => openAbsenceModal(student)}
-                title="Absence Report"
-                className="relative text-rose-500 hover:text-rose-600 dark:text-rose-400 dark:hover:text-rose-300 transition-colors"
-              >
-                <CalendarX className="h-5 w-5" />
-                {absenceStats && absenceStats.totalWeight > 0 && (
-                  <span className="absolute -top-1.5 -right-1.5 min-w-[1.1rem] h-4 text-[10px] font-bold text-white bg-rose-600 rounded-full flex items-center justify-center px-1 animate-pulse">
-                    {absenceStats.totalWeight}
-                  </span>
-                )}
-              </button>
-            )}
-            <button onClick={() => openNotesModal(student)} title="Notes" className="relative text-amber-500 hover:text-amber-600 dark:text-amber-400 dark:hover:text-amber-300">
-              <FileText className="h-5 w-5" />
-              {hasNotes && (
-                <span className="absolute -top-1 -right-1 h-2.5 w-2.5 bg-amber-500 rounded-full ring-2 ring-white dark:ring-gray-800 animate-pulse" />
-              )}
-            </button>
-            <button onClick={() => handleEdit(student)} title="Edit" className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400 dark:hover:text-indigo-300"><Edit className="h-5 w-5" /></button>
-            <button onClick={() => handleDelete(student.id)} title="Delete" className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300"><Trash2 className="h-5 w-5" /></button>
-            <button onClick={() => openInfoModal(student)} title="Info" className="text-blue-600 hover:text-blue-900 dark:text-blue-400 dark:hover:text-blue-300"><Info className="h-5 w-5" /></button>
-            {student.registration_status === 'registered' && (student.patients_in_progress || 0) < (student as StudentWithDetails).effective_limit && (
-              <button onClick={() => openAddPatientModal(student)} title="Add Patient" className="text-green-600 hover:text-green-900 dark:text-green-400 dark:hover:text-green-300"><Plus className="h-5 w-5" /></button>
-            )}
-          </div>
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-2 mt-2">
-        <span className={`inline-flex text-xs font-semibold rounded-full px-2 py-1 ${student.registration_status === 'registered' ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' : student.registration_status === 'unregistered' ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200' : 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200'}`}>{student.registration_status.charAt(0).toUpperCase() + student.registration_status.slice(1)}</span>
-        {student.registration_status === 'registered' && (
-           <span className={`inline-flex text-xs font-semibold rounded-full px-2 py-1 ${getPatientCountColor()}`}>
-              Patients: {student.patients_in_progress || 0} / {(student as StudentWithDetails).effective_limit}
-            </span>
-        )}
-        {absenceStats && absenceStats.totalWeight > 0 && (
-          <span
-            onClick={() => openAbsenceModal?.(student)}
-            className="inline-flex items-center gap-1 text-xs font-semibold rounded-full px-2 py-1 bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 cursor-pointer hover:bg-rose-200 transition-colors"
-          >
-            <CalendarX className="h-3 w-3" />
-            Absence: {absenceStats.totalWeight} days
-          </span>
-        )}
-      </div>
-      <button className="mt-2 text-xs text-indigo-600 dark:text-indigo-300 underline" onClick={() => setShowMore(m => !m)}>{showMore ? 'Show Less' : 'Show More'}</button>
-      {showMore && (
-        <div className="mt-2 text-sm text-gray-700 dark:text-gray-200 space-y-1">
-          <div>
-            <span className="font-semibold">Working Days:</span> <span className="font-bold text-blue-600 dark:text-blue-400">{workingDays.find(wd => wd.id === student.working_days_id)?.name || 'N/A'}</span>
-          </div>
-          <div>
-            <span className="font-semibold">Class Year:</span> <span className="font-bold text-purple-600 dark:text-purple-400">{classYears.find(cy => cy.id === student.class_year_id)?.year_range || 'N/A'}</span>
-          </div>
-          <div>
-            <span className="font-semibold">Registration Start:</span> <span className="font-bold text-teal-600 dark:text-teal-400">{student.registration_start_date ? new Date(student.registration_start_date).toLocaleDateString('en-GB') : 'N/A'}</span>
-          </div>
-          <div>
-            <span className="font-semibold">Registration End:</span> <span className="font-bold text-orange-600 dark:text-orange-400">{student.registration_end_date ? new Date(student.registration_end_date).toLocaleDateString('en-GB') : 'N/A'}</span>
-          </div>
-          <div>
-            <span className="font-semibold">Patients in Progress:</span> <span className="font-bold text-indigo-600 dark:text-indigo-400">{student.patients_in_progress}</span>
-          </div>
-          <div>
-            <span className="font-semibold">Patients Completed:</span> <span className="font-bold text-green-600 dark:text-green-400">{student.patients_completed}</span>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-
 export function StudentsPage() {
-  const { t, language } = useLanguage();
+  const { t, tr, language } = useLanguage();
   const [searchParams, setSearchParams] = useSearchParams();
   const editStudentId = searchParams.get('edit');
   const { organizationId, user } = useAuth();
@@ -723,11 +597,14 @@ export function StudentsPage() {
 
       // Fetch global limit, student-specific limits, notes, and absences
       const [studentsResult, workingDaysResult, classYearsResult, globalLimitResult, studentLimitsResult, notesResult, absencesResult] = await Promise.all([
-        supabase
+        // Paged: a plain select stops at 1000 rows.
+        fetchAll<StudentWithDetails>((from, to) => supabase
           .from('students')
           .select('*, working_days:working_days_id (name, days)')
           .eq('organization_id', organizationId)
-          .order('created_at', { ascending: false }),
+          .order('created_at', { ascending: false })
+          .order('id')
+          .range(from, to)),
         supabase
           .from('working_days')
           .select('*')
@@ -741,17 +618,20 @@ export function StudentsPage() {
         supabase
           .from('organization_settings')
           .select('global_patient_limit')
+          .limit(1)
           .maybeSingle(),
         supabase
           .from('student_limits')
           .select('student_id, max_patients'),
-        supabase
+        fetchAll<{ student_id: string }>((from, to) => supabase
           .from('student_notes')
-          .select('student_id'),
-        supabase
+          .select('student_id')
+          .range(from, to)),
+        fetchAll<{ student_id: string; weight: number }>((from, to) => supabase
           .from('student_absences')
           .select('student_id, weight')
           .eq('organization_id', organizationId)
+          .range(from, to))
       ]);
 
       if (studentsResult.error) throw studentsResult.error;
@@ -1315,264 +1195,215 @@ export function StudentsPage() {
 
   // Modify the file upload handler to have an option for adding without replacing
   async function handleFileUpload(event: React.ChangeEvent<HTMLInputElement>, shouldReplace: boolean = true) {
-    if (!event.target.files?.[0]) return;
+    const input = event.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    const finish = () => { input.value = ''; };
 
-    const file = event.target.files[0];
-
-    // Check file extension
-    const fileExtension = file.name.split('.').pop()?.toLowerCase();
-    if (fileExtension !== 'xlsx' && fileExtension !== 'xls') {
-      Swal.fire({
-        title: 'Error!',
-        text: 'Please upload a valid Excel file (.xlsx or .xls)',
-        icon: 'error',
-        confirmButtonColor: '#4f46e5'
-      });
-      event.target.value = '';
+    const ext = file.name.split('.').pop()?.toLowerCase();
+    if (ext !== 'xlsx' && ext !== 'xls') {
+      Swal.fire({ icon: 'error', title: t('Error'), text: tr('Please choose an Excel file (.xlsx or .xls).', 'يرجى اختيار ملف Excel بصيغة ‎.xlsx أو ‎.xls') });
+      finish();
+      return;
+    }
+    if (!organizationId) {
+      Swal.fire({ icon: 'error', title: t('Error'), text: tr('Your account is not linked to a clinic.', 'حسابك غير مرتبط بعيادة.') });
+      finish();
       return;
     }
 
-    // Show loading state
-    Swal.fire({
-      title: 'Importing...',
-      text: 'Please wait while we import the students',
-      allowOutsideClick: false,
-      showConfirmButton: false,
-      willOpen: () => {
-        Swal.showLoading();
+    try {
+      // 1. Read and check the file before touching the database.
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(new Uint8Array(buffer), { type: 'array' });
+      const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+      const rows = (worksheet ? XLSX.utils.sheet_to_json(worksheet, { defval: '' }) : []) as Record<string, unknown>[];
+
+      if (rows.length === 0) {
+        Swal.fire({ icon: 'error', title: t('Error'), text: tr('The file has no rows.', 'الملف لا يحتوي على أي صفوف.') });
+        finish();
+        return;
       }
-    });
-
-    const reader = new FileReader();
-    reader.onload = async (e) => {
-      try {
-        const data = new Uint8Array(e.target?.result as ArrayBuffer);
-        const workbook = XLSX.read(data, { type: 'array' });
-        const sheetName = workbook.SheetNames[0];
-        const worksheet = workbook.Sheets[sheetName];
-        const rows = XLSX.utils.sheet_to_json(worksheet) as Record<string, string>[];
-
-        // Validate if excel has required columns
-        const requiredColumns = ['Name', 'Mobile', 'City', 'University'];
-        const firstRow = rows[0];
-        const missingColumns = requiredColumns.filter(col => !(col in firstRow));
-
-        if (missingColumns.length > 0) {
-          Swal.fire({
-            title: 'Error!',
-            text: `Excel file is missing required columns: ${missingColumns.join(', ')}`,
-            icon: 'error',
-            confirmButtonColor: '#4f46e5',
-          });
-          event.target.value = '';
-          return;
-        }
-
-        if (!organizationId) {
-          Swal.fire({
-            title: 'Error!',
-            text: 'Organization not found',
-            icon: 'error',
-            confirmButtonColor: '#4f46e5',
-          });
-          return;
-        }
-
-        // Fetch working days and class years for mapping
-        const [workingDaysResult, classYearsResult] = await Promise.all([
-          supabase.from('working_days').select('id, name').eq('organization_id', organizationId),
-          supabase.from('class_years').select('id, year_range').eq('organization_id', organizationId)
-        ]);
-
-        if (workingDaysResult.error) throw workingDaysResult.error;
-        if (classYearsResult.error) throw classYearsResult.error;
-
-        const workingDaysMap = new Map(workingDaysResult.data.map(wd => [wd.name, wd.id]));
-        const classYearsMap = new Map(classYearsResult.data.map(cy => [cy.year_range, cy.id]));
-
-        // Prepare students data
-        const students = rows.map(row => {
-          const workingDaysName = row['Working Days'] || '';
-          const workingDaysId = workingDaysMap.get(workingDaysName) || workingDaysResult.data[0]?.id || '';
-
-          const classYearName = row['Class Year'] || '';
-          const classYearId = classYearsMap.get(classYearName) || '';
-
-          const natIdRaw = row['National ID'] || row['الرقم القومي'] || '';
-          const cleanNat = cleanPhoneNumber(String(natIdRaw));
-          const birthRaw = row['Birth Date'] || row['تاريخ الميلاد'] || null;
-
-          return {
-            name: row['Name'] || '',
-            mobile: cleanPhoneNumber(String(row['Mobile'] || '')),
-            city: row['City'] || '',
-            university: row['University'] || '',
-            university_type: row['University Type'] || 'حكومي',
-            working_days_id: workingDaysId || null,
-            class_year_id: classYearId || null,
-            organization_id: organizationId,
-            registration_status: row['Registration Status'] || 'registered',
-            registration_start_date: row['Registration Start Date'] || null,
-            registration_end_date: row['Registration End Date'] || null,
-            unregistered_at: (row['Registration Status'] || 'registered') === 'unregistered' ? new Date().toISOString() : null,
-            birth_date: birthRaw ? String(birthRaw).trim() : null,
-            national_id: cleanNat ? cleanNat : null,
-          };
-        });
-
-        // Validate students data (working_days_id is optional and can be chosen later)
-        const invalidStudents = students.filter(student =>
-          !student.name ||
-          !student.mobile ||
-          !student.city ||
-          !student.university
-        );
-
-        if (invalidStudents.length > 0) {
-          Swal.fire({
-            title: 'Warning!',
-            text: `${invalidStudents.length} students have missing required fields and will be skipped.`,
-            icon: 'warning',
-            confirmButtonColor: '#4f46e5'
-          });
-
-          // Filter out invalid students
-          const validStudents = students.filter(student =>
-            student.name &&
-            student.mobile &&
-            student.city &&
-            student.university
-          );
-
-          if (validStudents.length === 0) {
-            event.target.value = '';
-            return;
-          }
-
-          if (shouldReplace) {
-            // Confirm before replacing all students
-            const confirmResult = await Swal.fire({
-              title: 'Replace Existing Students?',
-              text: 'This will replace all existing students. Are you sure you want to continue?',
-              icon: 'warning',
-              showCancelButton: true,
-              confirmButtonColor: '#3085d6',
-              cancelButtonColor: '#d33',
-              confirmButtonText: 'Yes, replace them!'
-            });
-
-            if (!confirmResult.isConfirmed) {
-              event.target.value = '';
-              return;
-            }
-
-            // Delete all existing students
-            const { error: deleteError } = await supabase
-              .from('students')
-              .delete()
-              .eq('organization_id', organizationId);
-
-            if (deleteError) throw deleteError;
-          }
-
-          // Insert valid students
-          let insertRes = await supabase
-            .from('students')
-            .insert(validStudents);
-
-          if (insertRes.error && (insertRes.error.code === '42703' || insertRes.error.message?.includes('national_id') || insertRes.error.message?.includes('birth_date'))) {
-            const fallbackStudents = validStudents.map(s => {
-              const copy: any = { ...s };
-              delete copy.birth_date;
-              delete copy.national_id;
-              return copy;
-            });
-            insertRes = await supabase.from('students').insert(fallbackStudents);
-          }
-
-          if (insertRes.error) throw insertRes.error;
-
-          memoizedFetchData();
-          event.target.value = '';
-
-          Swal.fire({
-            title: 'Success!',
-            text: `Successfully ${shouldReplace ? 'replaced all students with' : 'added'} ${validStudents.length} students.`,
-            icon: 'success',
-            confirmButtonColor: '#4f46e5',
-            timer: 2000
-          });
-        } else {
-          if (shouldReplace) {
-            // Confirm before replacing all students
-            const confirmResult = await Swal.fire({
-              title: 'Replace Existing Students?',
-              text: 'This will replace all existing students. Are you sure you want to continue?',
-              icon: 'warning',
-              showCancelButton: true,
-              confirmButtonColor: '#3085d6',
-              cancelButtonColor: '#d33',
-              confirmButtonText: 'Yes, replace them!'
-            });
-
-            if (!confirmResult.isConfirmed) {
-              event.target.value = '';
-              return;
-            }
-
-            // Delete all existing students
-            const { error: deleteError } = await supabase
-              .from('students')
-              .delete()
-              .eq('organization_id', organizationId);
-
-            if (deleteError) throw deleteError;
-          }
-
-          // Insert all students
-          const { error } = await supabase
-            .from('students')
-            .insert(students);
-
-          if (error) throw error;
-
-          memoizedFetchData();
-          event.target.value = '';
-
-          Swal.fire({
-            title: 'Success!',
-            text: `Successfully ${shouldReplace ? 'replaced all students with' : 'added'} ${students.length} students.`,
-            icon: 'success',
-            confirmButtonColor: '#4f46e5',
-            timer: 2000
-          });
-        }
-      } catch (error) {
-        console.error('Error importing students:', error);
-
+      const requiredColumns = ['Name', 'Mobile', 'City', 'University'];
+      const missingColumns = requiredColumns.filter((col) => !(col in rows[0]));
+      if (missingColumns.length > 0) {
         Swal.fire({
-          title: 'Error!',
-          text: 'Failed to import students. Please check the file format and try again.',
           icon: 'error',
-          confirmButtonColor: '#4f46e5'
+          title: t('Error'),
+          text: tr(`The file is missing these columns: ${missingColumns.join(', ')}. Download the template to see the expected layout.`,
+                   `الملف ينقصه الأعمدة: ${missingColumns.join('، ')}. حمّل النموذج لمعرفة الشكل المطلوب.`),
         });
-
-        event.target.value = '';
+        finish();
+        return;
       }
-    };
 
-    reader.onerror = () => {
-      Swal.fire({
-        title: 'Error!',
-        text: 'Failed to read the file. Please try again.',
-        icon: 'error',
-        confirmButtonColor: '#4f46e5'
+      const [workingDaysResult, classYearsResult] = await Promise.all([
+        supabase.from('working_days').select('id, name').eq('organization_id', organizationId),
+        supabase.from('class_years').select('id, year_range').eq('organization_id', organizationId),
+      ]);
+      if (workingDaysResult.error) throw workingDaysResult.error;
+      if (classYearsResult.error) throw classYearsResult.error;
+      const workingDaysMap = new Map(workingDaysResult.data.map((wd) => [String(wd.name).trim(), wd.id]));
+      const classYearsMap = new Map(classYearsResult.data.map((cy) => [String(cy.year_range).trim(), cy.id]));
+
+      const text = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim());
+      const statuses = ['registered', 'unregistered', 'pending'] as const;
+      const uniTypes = ['حكومي', 'خاص', 'اخري'] as const;
+
+      const parsed = rows.map((row) => {
+        const status = text(row['Registration Status']) as typeof statuses[number];
+        const registration_status = statuses.includes(status) ? status : 'registered';
+        const uniType = text(row['University Type']) as typeof uniTypes[number];
+        const cleanNat = cleanPhoneNumber(text(row['National ID'] || row['الرقم القومي']));
+        return {
+          name: text(row['Name']),
+          mobile: cleanPhoneNumber(text(row['Mobile'])),
+          city: text(row['City']),
+          university: text(row['University']),
+          university_type: uniTypes.includes(uniType) ? uniType : 'حكومي',
+          // An unknown or empty group stays empty; it can be set later.
+          working_days_id: workingDaysMap.get(text(row['Working Days'])) || null,
+          class_year_id: classYearsMap.get(text(row['Class Year'])) || null,
+          organization_id: organizationId,
+          registration_status,
+          registration_start_date: excelCellToISODate(row['Registration Start Date']),
+          registration_end_date: excelCellToISODate(row['Registration End Date']),
+          unregistered_at: registration_status === 'unregistered' ? new Date().toISOString() : null,
+          birth_date: excelCellToISODate(row['Birth Date'] || row['تاريخ الميلاد']),
+          national_id: cleanNat || null,
+        };
       });
 
-      event.target.value = '';
-    };
+      // 2. Keep rows that have the required fields, a valid mobile, and no repeated mobile.
+      const seen = new Set<string>();
+      const skipped: string[] = [];
+      const valid = parsed.filter((s, i) => {
+        const rowNo = i + 2; // header is row 1
+        if (!s.name || !s.mobile || !s.city || !s.university) { skipped.push(tr(`Row ${rowNo}: missing a required field`, `الصف ${rowNo}: حقل مطلوب فارغ`)); return false; }
+        if (s.mobile.length !== 11) { skipped.push(tr(`Row ${rowNo}: mobile must be 11 digits`, `الصف ${rowNo}: رقم الموبايل يجب أن يكون 11 رقماً`)); return false; }
+        if (seen.has(s.mobile)) { skipped.push(tr(`Row ${rowNo}: mobile repeated in the file`, `الصف ${rowNo}: رقم الموبايل مكرر في الملف`)); return false; }
+        seen.add(s.mobile);
+        return true;
+      });
 
-    reader.readAsArrayBuffer(file);
+      // When adding, skip students whose mobile is already registered.
+      const existing = await fetchAll<{ id: string; mobile: string }>((from, to) =>
+        supabase.from('students').select('id, mobile').eq('organization_id', organizationId).range(from, to));
+      if (existing.error) throw existing.error;
+      const existingIds = existing.data.map((s) => s.id);
+      let toInsert = valid;
+      if (!shouldReplace) {
+        const known = new Set(existing.data.map((s) => s.mobile));
+        toInsert = valid.filter((s) => {
+          if (!known.has(s.mobile)) return true;
+          skipped.push(tr(`${s.name}: mobile already registered`, `${s.name}: رقم الموبايل مسجل بالفعل`));
+          return false;
+        });
+      }
+
+      if (toInsert.length === 0) {
+        Swal.fire({
+          icon: 'warning',
+          title: tr('Nothing to import', 'لا يوجد ما يمكن استيراده'),
+          html: skippedListHtml(skipped),
+        });
+        finish();
+        return;
+      }
+
+      // 3. Confirm, showing what will happen.
+      const confirm = await Swal.fire({
+        icon: shouldReplace ? 'warning' : 'question',
+        title: shouldReplace
+          ? tr(`Replace ${existingIds.length} students with ${toInsert.length}?`, `استبدال ${existingIds.length} طالب بـ ${toInsert.length}؟`)
+          : tr(`Add ${toInsert.length} students?`, `إضافة ${toInsert.length} طالب؟`),
+        html:
+          (shouldReplace
+            ? `<p>${tr('Current students are removed after the new list is saved. Students who still have patients are kept.', 'يتم حذف الطلاب الحاليين بعد حفظ القائمة الجديدة. الطلاب الذين لديهم مرضى يتم الإبقاء عليهم.')}</p>`
+            : '') + skippedListHtml(skipped),
+        showCancelButton: true,
+        confirmButtonText: shouldReplace ? tr('Replace', 'استبدال') : tr('Import', 'استيراد'),
+        cancelButtonText: t('Cancel'),
+        ...(shouldReplace ? { confirmButtonColor: '#dc2626' } : {}),
+      });
+      if (!confirm.isConfirmed) { finish(); return; }
+
+      Swal.fire({ title: tr('Importing…', 'جارٍ الاستيراد…'), allowOutsideClick: false, showConfirmButton: false, didOpen: () => Swal.showLoading() });
+
+      // 4. Insert the new rows first (in chunks), so a failure never leaves the list empty.
+      const insertedIds: string[] = [];
+      const insertChunk = async (chunk: typeof toInsert) => {
+        let res = await supabase.from('students').insert(chunk).select('id');
+        if (res.error && (res.error.code === '42703' || /national_id|birth_date/.test(res.error.message || ''))) {
+          const fallback = chunk.map(({ birth_date: _b, national_id: _n, ...rest }) => rest);
+          res = await supabase.from('students').insert(fallback).select('id');
+        }
+        if (res.error) throw res.error;
+        insertedIds.push(...(res.data || []).map((r: { id: string }) => r.id));
+      };
+      try {
+        for (let i = 0; i < toInsert.length; i += 500) await insertChunk(toInsert.slice(i, i + 500));
+      } catch (insertError) {
+        // Undo the part that did go in, so the clinic is left as it was.
+        if (insertedIds.length) await supabase.from('students').delete().in('id', insertedIds);
+        throw insertError;
+      }
+
+      // 5. Only now remove the old students (by id, so the new ones are untouched).
+      // Students who still have patients are kept: deleting them would fail, or
+      // (with a cascading key) take their patient records with them.
+      let notRemoved = 0;
+      let keptWithPatients = 0;
+      if (shouldReplace && existingIds.length) {
+        const withPatients = await fetchAll<{ student_id: string }>((from, to) =>
+          supabase.from('patients').select('student_id').eq('organization_id', organizationId).not('student_id', 'is', null).range(from, to));
+        if (withPatients.error) throw withPatients.error;
+        const busy = new Set(withPatients.data.map((p) => p.student_id));
+        const removable = existingIds.filter((id) => !busy.has(id));
+        keptWithPatients = existingIds.length - removable.length;
+        for (let i = 0; i < removable.length; i += 200) {
+          const ids = removable.slice(i, i + 200);
+          const { error: deleteError } = await supabase.from('students').delete().in('id', ids);
+          if (deleteError) {
+            console.error('Error removing old students:', deleteError);
+            notRemoved += ids.length;
+          }
+        }
+      }
+
+      await memoizedFetchData();
+      finish();
+      Swal.fire({
+        icon: notRemoved || keptWithPatients ? 'warning' : 'success',
+        title: shouldReplace ? tr('Students replaced', 'تم استبدال الطلاب') : tr('Students imported', 'تم استيراد الطلاب'),
+        html:
+          `<p>${tr(`${insertedIds.length} students saved.`, `تم حفظ ${insertedIds.length} طالب.`)}</p>` +
+          (keptWithPatients
+            ? `<p>${tr(`${keptWithPatients} old students were kept because they have patients. Remove or reassign their patients first if they should go.`, `تم الإبقاء على ${keptWithPatients} من الطلاب القدامى لأن لديهم مرضى. انقل مرضاهم أو احذفهم أولاً إذا أردت إزالتهم.`)}</p>`
+            : '') +
+          (notRemoved
+            ? `<p>${tr(`${notRemoved} old students could not be removed.`, `تعذر حذف ${notRemoved} من الطلاب القدامى.`)}</p>`
+            : '') +
+          skippedListHtml(skipped),
+      });
+    } catch (error) {
+      console.error('Error importing students:', error);
+      finish();
+      Swal.fire({
+        icon: 'error',
+        title: tr('Import failed', 'فشل الاستيراد'),
+        text: tr('Nothing was changed. ', 'لم يتم تغيير أي شيء. ') + ((error as { message?: string })?.message || ''),
+      });
+    }
+  }
+
+  /** A short, escaped list of skipped rows for the import dialogs. */
+  function skippedListHtml(skipped: string[]) {
+    if (!skipped.length) return '';
+    const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+    const shown = skipped.slice(0, 8).map((s) => `<li>${esc(s)}</li>`).join('');
+    const more = skipped.length > 8 ? `<li>${tr(`…and ${skipped.length - 8} more`, `…و${skipped.length - 8} أخرى`)}</li>` : '';
+    return `<p style="margin-top:.75rem;font-weight:600">${tr(`${skipped.length} rows skipped:`, `تم تخطي ${skipped.length} صف:`)}</p><ul style="text-align:start;font-size:.85rem;margin-top:.25rem;list-style:disc;padding-inline-start:1.25rem">${shown}${more}</ul>`;
   }
 
   function handleSearch(e: React.ChangeEvent<HTMLInputElement>) {
@@ -2064,64 +1895,46 @@ export function StudentsPage() {
     }
   }
 
-  // Responsive check for mobile
-  const [isMobile, setIsMobile] = useState(false);
-  useEffect(() => {
-    const checkMobile = () => setIsMobile(window.innerWidth < 640);
-    checkMobile();
-    window.addEventListener('resize', checkMobile);
-    return () => window.removeEventListener('resize', checkMobile);
-  }, []);
-
-  // Add state for mobile filter modal
+  // Filters panel (one panel for every screen size)
   const [isMobileFilterModalOpen, setIsMobileFilterModalOpen] = useState(false);
 
-  // Set registrationFilter to 'registered' by default on mobile
-  useEffect(() => {
-    if (isMobile) {
-      setRegistrationFilter('registered');
-    }
-    // Do not add setRegistrationFilter to deps to avoid infinite loop
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMobile]);
+  // The header arrows used to toggle without reordering anything.
+  const sortedStudents = useMemo(() => {
+    const { column, direction } = sortConfig;
+    if (!column || !direction) return filteredStudents;
+    const value = (s: Student): string | number => {
+      switch (column) {
+        case 'status':
+          return s.patients_in_progress || 0;
+        case 'registration':
+          return s.registration_status || '';
+        case 'registration_end_date':
+          return s.registration_end_date || '';
+        default:
+          return String((s as unknown as Record<string, unknown>)[column] ?? '');
+      }
+    };
+    const dir = direction === 'asc' ? 1 : -1;
+    return [...filteredStudents].sort((a, b) => {
+      const x = value(a), y = value(b);
+      if (typeof x === 'number' && typeof y === 'number') return (x - y) * dir;
+      return String(x).localeCompare(String(y), language === 'ar' ? 'ar' : 'en', { numeric: true }) * dir;
+    });
+  }, [filteredStudents, sortConfig, language]);
 
-  // Pagination state for desktop
+  // Pagination (shared by the table and the phone card list)
   const [currentPage, setCurrentPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(20);
-  const totalPages = Math.ceil(filteredStudents.length / rowsPerPage);
+  const totalPages = Math.max(1, Math.ceil(sortedStudents.length / rowsPerPage));
   const paginatedStudents = useMemo(() => {
     const start = (currentPage - 1) * rowsPerPage;
-    return filteredStudents.slice(start, start + rowsPerPage);
-  }, [filteredStudents, currentPage, rowsPerPage]);
+    return sortedStudents.slice(start, start + rowsPerPage);
+  }, [sortedStudents, currentPage, rowsPerPage]);
 
-  // Reset to first page when filters/search change
+  // Back to the first page when the result set changes
   useEffect(() => {
     setCurrentPage(1);
   }, [filteredStudents, rowsPerPage]);
-
-  // Pagination state for mobile
-  const [mobileCurrentPage, setMobileCurrentPage] = useState(1);
-  const [mobileRowsPerPage, setMobileRowsPerPage] = useState(5);
-  const mobileTotalPages = Math.ceil(filteredStudents.length / mobileRowsPerPage);
-  const paginatedMobileStudents = useMemo(() => {
-    const start = (mobileCurrentPage - 1) * mobileRowsPerPage;
-    return filteredStudents.slice(start, start + mobileRowsPerPage);
-  }, [filteredStudents, mobileCurrentPage, mobileRowsPerPage]);
-
-  // Reset to first page when filters/search change (mobile)
-  useEffect(() => {
-    setMobileCurrentPage(1);
-  }, [filteredStudents, mobileRowsPerPage]);
-
-  // Ref for mobile card list container
-  const mobileCardListRef = React.useRef<HTMLDivElement>(null);
-
-  // Scroll to card list on mobile page change
-  useEffect(() => {
-    if (isMobile && mobileCardListRef.current) {
-      mobileCardListRef.current.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [mobileCurrentPage, mobileRowsPerPage]);
 
   // Function to handle editing a student
   const handleEdit = async (student: Student) => {
@@ -2310,927 +2123,330 @@ export function StudentsPage() {
     }
   };
 
-  return (
-    <div className="container mx-auto px-4 sm:px-6 py-6 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-white">
-          {language === 'ar' ? 'إدارة الطلاب' : 'Students Management'}
-        </h1>
-        <div className="flex flex-col sm:flex-row gap-4">
-          {/* Replace select with styled button */}
-          <div className="relative">
-            <button
-              onClick={() => setIsClassYearDropdownOpen(!isClassYearDropdownOpen)}
-              className="flex-1 sm:flex-none flex items-center justify-center px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors duration-200"
-            >
-              <Filter className="h-5 w-5 mr-2 ml-2" />
-              {selectedClassYearFilter === 'all'
-                ? (language === 'ar' ? 'جميع السنوات الدراسية' : 'All Class Years')
-                : classYears.find(year => year.id === selectedClassYearFilter)?.year_range || (language === 'ar' ? 'السنة الدراسية' : 'Class Year')}
-              <ChevronDown className="h-4 w-4 ml-2 mr-2" />
-            </button>
+  const isAr = language === 'ar';
+  const resetAllFilters = () => {
+    setRegistrationFilter('all');
+    setWorkingDaysFilter('all');
+    setUniversityFilter('all');
+    setCityFilter('all');
+    setUniversityTypeFilter('all');
+    setRegistrationEndDateFilter('all');
+    setPatientsInProgressFilter({ operator: '', value: undefined } as typeof patientsInProgressFilter);
+    setSelectedClassYearFilter('all');
+    setSearchTerm('');
+  };
 
-            {isClassYearDropdownOpen && (
-              <div className="absolute z-10 mt-1 w-56 bg-white dark:bg-gray-800 shadow-lg rounded-md border border-gray-200 dark:border-gray-700">
-                <ul className="py-1 max-h-60 overflow-auto">
-                  <li
-                    className={`px-4 py-2 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                      selectedClassYearFilter === 'all'
-                        ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                        : 'text-gray-900 dark:text-white'
-                    }`}
-                    onClick={() => {
-                      setSelectedClassYearFilter('all');
-                      setIsClassYearDropdownOpen(false);
-                    }}
-                  >
-                    {language === 'ar' ? 'جميع السنوات الدراسية' : 'All Class Years'}
-                  </li>
-                  {classYears.map((year) => (
-                    <li
-                      key={year.id}
-                      className={`px-4 py-2 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                        selectedClassYearFilter === year.id
-                          ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                          : 'text-gray-900 dark:text-white'
-                      }`}
-                      onClick={() => {
-                        setSelectedClassYearFilter(year.id);
-                        setIsClassYearDropdownOpen(false);
-                      }}
-                    >
-                      {year.year_range}
-                    </li>
-                  ))}
-                </ul>
-              </div>
+  const endDateFilterLabel = (v: string) =>
+    ({
+      expired: tr('Expired', 'منتهي'),
+      this_week: tr('Ends this week', 'ينتهي هذا الأسبوع'),
+      this_month: tr('Ends this month', 'ينتهي هذا الشهر'),
+      next_month: tr('Ends next month', 'ينتهي الشهر القادم'),
+      future: tr('Ends in the future', 'ينتهي لاحقاً'),
+    } as Record<string, string>)[v] || v;
+
+  // Every active filter as a removable chip, so nothing filters the list invisibly.
+  const activeFilters: Array<{ key: string; label: string; clear: () => void }> = [
+    registrationFilter !== 'all' && { key: 'reg', label: `${tr('Registration', 'التسجيل')}: ${t(registrationFilter)}`, clear: () => setRegistrationFilter('all') },
+    selectedClassYearFilter !== 'all' && {
+      key: 'year',
+      label: `${tr('Class year', 'السنة الدراسية')}: ${classYears.find((y) => y.id === selectedClassYearFilter)?.year_range || ''}`,
+      clear: () => setSelectedClassYearFilter('all'),
+    },
+    workingDaysFilter !== 'all' && {
+      key: 'days',
+      label: `${tr('Working days', 'أيام العمل')}: ${workingDays.find((w) => w.id === workingDaysFilter)?.name || ''}`,
+      clear: () => setWorkingDaysFilter('all'),
+    },
+    cityFilter !== 'all' && { key: 'city', label: `${t('city')}: ${cityFilter}`, clear: () => setCityFilter('all') },
+    universityFilter !== 'all' && { key: 'uni', label: `${t('university')}: ${universityFilter}`, clear: () => setUniversityFilter('all') },
+    universityTypeFilter !== 'all' && { key: 'utype', label: `${tr('University type', 'نوع الجامعة')}: ${universityTypeFilter}`, clear: () => setUniversityTypeFilter('all') },
+    registrationEndDateFilter !== 'all' && {
+      key: 'end',
+      label: `${tr('End date', 'تاريخ الانتهاء')}: ${endDateFilterLabel(registrationEndDateFilter)}`,
+      clear: () => setRegistrationEndDateFilter('all'),
+    },
+    !!patientsInProgressFilter.operator && patientsInProgressFilter.value !== undefined && {
+      key: 'load',
+      label: `${tr('Patients in progress', 'المرضى قيد العلاج')} ${{ gt: '>', lt: '<', eq: '=' }[patientsInProgressFilter.operator as 'gt' | 'lt' | 'eq']} ${patientsInProgressFilter.value}`,
+      clear: () => setPatientsInProgressFilter({ operator: '', value: undefined } as typeof patientsInProgressFilter),
+    },
+  ].filter(Boolean) as Array<{ key: string; label: string; clear: () => void }>;
+
+  const columnLabel = (id: string) =>
+    ({
+      name: t('name'),
+      mobile: t('mobile'),
+      national_id: tr('National ID', 'الرقم القومي'),
+      birth_date: tr('Birth date', 'تاريخ الميلاد'),
+      city: t('city'),
+      university: t('university'),
+      university_type: tr('University type', 'نوع الجامعة'),
+      working_days: tr('Working days', 'أيام العمل'),
+      status: tr('Patients', 'المرضى'),
+      absences: tr('Absences', 'الغياب'),
+      registration: tr('Registration', 'التسجيل'),
+      registration_end_date: tr('Ends', 'ينتهي'),
+    } as Record<string, string>)[id] || id;
+
+  const sortableColumns = ['name', 'mobile', 'city', 'university', 'registration', 'registration_end_date', 'status'];
+  const visibleColumns = availableColumns.map((c) => c.id).filter((id) => selectedColumns.includes(id));
+  const registeredCount = students.filter((s) => s.registration_status === 'registered').length;
+
+  const renderStudentCell = (student: Student, id: string): React.ReactNode => {
+    const s = student as StudentWithDetails;
+    switch (id) {
+      case 'name':
+        return <span className="font-medium text-gray-900 dark:text-white">{student.name}</span>;
+      case 'mobile':
+        return student.mobile ? (
+          <span className="inline-flex items-center gap-1.5">
+            <span dir="ltr" className="tabular">{student.mobile}</span>
+            <a href={formatWhatsAppUrl(student.mobile)} target="_blank" rel="noopener noreferrer" title={t('contactWhatsApp')} className="rounded p-1 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950">
+              <WhatsAppIcon className="h-3.5 w-3.5" />
+            </a>
+          </span>
+        ) : '—';
+      case 'national_id':
+        return student.national_id ? <span dir="ltr" className="tabular font-mono text-xs">{student.national_id}</span> : '—';
+      case 'birth_date':
+        return student.birth_date ? `${formatDay(student.birth_date, language)} · ${calculateAge(student.birth_date)}` : '—';
+      case 'city':
+        return student.city || '—';
+      case 'university':
+        return <span className="block max-w-[14rem] truncate" title={student.university}>{student.university || '—'}</span>;
+      case 'university_type':
+        return student.university_type || '—';
+      case 'working_days':
+        return s.working_days?.name || workingDays.find((w) => w.id === student.working_days_id)?.name || '—';
+      case 'status':
+        return student.registration_status === 'registered' ? <CapacityPill used={student.patients_in_progress || 0} limit={s.effective_limit || 2} /> : <span className="text-gray-400">—</span>;
+      case 'registration':
+        return <RegistrationBadge status={student.registration_status} />;
+      case 'registration_end_date': {
+        if (!student.registration_end_date) return '—';
+        const left = daysUntil(student.registration_end_date);
+        return (
+          <span className="inline-flex items-center gap-1.5">
+            {formatDay(student.registration_end_date, language)}
+            {student.registration_status === 'registered' && left !== null && left >= 0 && left <= 7 && (
+              <Badge tone="warning">{left === 0 ? tr('today', 'اليوم') : tr(`${left}d`, `${left} يوم`)}</Badge>
             )}
-          </div>
-
-          {/* Replace Import Excel button with dropdown including Download Template option */}
-          <div className="relative">
-            <button
-              onClick={() => setShowImportDropdown(!showImportDropdown)}
-              className="flex-1 sm:flex-none flex items-center justify-center px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors duration-200"
-            >
-              <Upload className="h-5 w-5 mr-2 ml-2" />
-              {t('importExcel')}
-              <ChevronDown className="h-4 w-4 ml-2 mr-2" />
-            </button>
-
-            {showImportDropdown && (
-              <div className="absolute z-10 mt-1 w-56 bg-white dark:bg-gray-800 shadow-lg rounded-md border border-gray-200 dark:border-gray-700 right-0 left-auto rtl:left-0 rtl:right-auto">
-                <ul className="py-1">
-                  <li className="relative">
-                    <button
-                      onClick={() => {
-                        downloadExcelTemplate();
-                        setShowImportDropdown(false);
-                      }}
-                      className="flex items-center px-4 py-2 w-full text-left rtl:text-right cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-900 dark:text-white"
-                    >
-                      <Download className="h-4 w-4 mr-2 ml-2" />
-                      {language === 'ar' ? 'تحميل النموذج' : 'Download Template'}
-                    </button>
-                  </li>
-                  <li className="border-t border-gray-200 dark:border-gray-700"></li>
-                  <li className="relative">
-                    <label className="flex items-center px-4 py-2 w-full cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-900 dark:text-white justify-start">
-                      <Upload className="h-4 w-4 mr-2 ml-2" />
-                      {language === 'ar' ? 'استبدال جميع الطلاب' : 'Replace All Students'}
-                      <input
-                        type="file"
-                        className="hidden"
-                        accept=".xlsx,.xls"
-                        onChange={(e) => {
-                          handleFileUpload(e, true);
-                          setShowImportDropdown(false);
-                        }}
-                      />
-                    </label>
-                  </li>
-                  <li className="relative">
-                    <label className="flex items-center px-4 py-2 w-full cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-900 dark:text-white justify-start">
-                      <Upload className="h-4 w-4 mr-2 ml-2" />
-                      {language === 'ar' ? 'إضافة إلى الطلاب الحاليين' : 'Add to Existing Students'}
-                      <input
-                        type="file"
-                        className="hidden"
-                        accept=".xlsx,.xls"
-                        onChange={(e) => {
-                          handleFileUpload(e, false);
-                          setShowImportDropdown(false);
-                        }}
-                      />
-                    </label>
-                  </li>
-                </ul>
-              </div>
-            )}
-          </div>
-
-          <div className="relative">
-            <button
-              onClick={() => setShowExportDropdown(!showExportDropdown)}
-              className="flex-1 sm:flex-none flex items-center justify-center px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors duration-200"
-            >
-              <Download className="h-5 w-5 mr-2 ml-2" />
-              {t('exportExcel')}
-              <ChevronDown className="h-4 w-4 ml-2 mr-2" />
-            </button>
-
-            {showExportDropdown && (
-              <div className="absolute z-10 mt-1 w-64 bg-white dark:bg-gray-800 shadow-lg rounded-md border border-gray-200 dark:border-gray-700 right-0 left-auto rtl:left-0 rtl:right-auto">
-                <ul className="py-1">
-                  <li className="relative">
-                    <button
-                      onClick={() => {
-                        exportStudentsToExcel(students, '_all');
-                        setShowExportDropdown(false);
-                      }}
-                      className="flex items-center px-4 py-2 w-full text-left rtl:text-right cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-900 dark:text-white"
-                    >
-                      <Download className="h-4 w-4 mr-2 ml-2" />
-                      {language === 'ar' ? 'تصدير جميع الطلاب' : 'Export All Students'}
-                    </button>
-                  </li>
-                  <li className="relative">
-                    <button
-                      onClick={() => {
-                        exportStudentsToExcel(selectedClassYearStudents, '_selected_year');
-                        setShowExportDropdown(false);
-                      }}
-                      className="flex items-center px-4 py-2 w-full text-left rtl:text-right cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-900 dark:text-white"
-                    >
-                      <Download className="h-4 w-4 mr-2 ml-2" />
-                      {language === 'ar' ? 'تصدير السنة الدراسية المختارة' : 'Export Selected Class Year'}
-                    </button>
-                  </li>
-                  <li className="relative">
-                    <button
-                      onClick={() => {
-                        exportStudentsToExcel(filteredStudents, '_selected_year_filtered');
-                        setShowExportDropdown(false);
-                      }}
-                      className="flex items-center px-4 py-2 w-full text-left rtl:text-right cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-900 dark:text-white"
-                    >
-                      <Download className="h-4 w-4 mr-2 ml-2" />
-                      {language === 'ar' ? 'تصدير السنة المختارة + الفلاتر' : 'Export Selected Year + Filters'}
-                    </button>
-                  </li>
-                </ul>
-              </div>
-            )}
-          </div>
-
-          <button
-            onClick={() => setIsShareModalOpen(true)}
-            className="flex-1 sm:flex-none flex items-center justify-center px-4 py-2 bg-emerald-600 text-white rounded-md hover:bg-emerald-700 transition-colors duration-200"
-          >
-            <Share2 className="h-5 w-5 mr-2 ml-2" />
-            {language === 'ar' ? 'مشاركة رابط التسجيل' : 'Share Registration Link'}
+          </span>
+        );
+      }
+      case 'absences': {
+        const w = studentAbsenceStats[student.id]?.totalWeight || 0;
+        return (
+          <button onClick={() => openAbsenceModal(student)} className={`badge ${w > 0 ? 'badge-danger' : 'badge-neutral'} hover:opacity-80`} title={t('absenceReport')}>
+            <CalendarX className="h-3 w-3" />
+            {isAr ? `${w} يوم` : `${w} day${w === 1 ? '' : 's'}`}
           </button>
+        );
+      }
+      default:
+        return null;
+    }
+  };
 
-          <button
-            onClick={() => {
-              resetForm();
-              setIsModalOpen(true);
-            }}
-            className="flex-1 sm:flex-none flex items-center justify-center px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors duration-200"
-          >
-            <Plus className="h-5 w-5 mr-2 ml-2" />
-            {t('addStudent')}
+  const StudentRowActions = ({ student }: { student: Student }) => {
+    const canAdd = student.registration_status === 'registered' && (student.patients_in_progress || 0) < ((student as StudentWithDetails).effective_limit || 2);
+    return (
+      <div className="flex items-center justify-end gap-0.5">
+        {canAdd && (
+          <button onClick={() => openAddPatientModal(student)} className="icon-btn h-8 w-8 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 dark:text-emerald-400 dark:hover:bg-emerald-950" title={t('addPatient')} aria-label={t('addPatient')}>
+            <UserPlus className="h-4 w-4" />
           </button>
-        </div>
-      </div>
-
-      <div className="flex flex-col sm:flex-row gap-4">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-5 w-5 text-gray-400" />
-          <input
-            type="text"
-            placeholder={language === 'ar' ? 'البحث عن الطلاب...' : `Search by ${selectedColumns.join(', ')}...`}
-            className="w-full pl-10 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-            value={searchTerm}
-            onChange={handleSearch}
-          />
-        </div>
-        {/* Only show Filter Columns button on desktop */}
-        <button
-          onClick={() => setIsFilterModalOpen(true)}
-          className="hidden sm:flex items-center justify-center px-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-md hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors duration-200"
-        >
-          <Filter className="h-5 w-5 mr-2" />
-          Filter Columns
+        )}
+        <button onClick={() => openNotesModal(student)} className="icon-btn h-8 w-8" title={t('notes')} aria-label={t('notes')}>
+          <FileText className="h-4 w-4" />
+          {studentsWithNotes.has(student.id) && <CountDot tone="warning" />}
+        </button>
+        <button onClick={() => openInfoModal(student)} className="icon-btn h-8 w-8" title={t('Details')} aria-label={t('Details')}>
+          <Info className="h-4 w-4" />
+        </button>
+        <button onClick={() => handleEdit(student)} className="icon-btn h-8 w-8" title={t('edit')} aria-label={t('edit')}>
+          <Edit className="h-4 w-4" />
+        </button>
+        <button onClick={() => handleDelete(student.id)} className="icon-btn icon-btn-danger h-8 w-8" title={t('delete')} aria-label={t('delete')}>
+          <Trash2 className="h-4 w-4" />
         </button>
       </div>
+    );
+  };
 
-      {/* MOBILE FILTER BAR */}
-      {isMobile && (
-        <div className="sm:hidden flex justify-between items-center mb-4">
-          <div className="text-sm text-gray-500 dark:text-gray-400 ml-2">
-            Showing <span className="font-bold text-indigo-600 dark:text-indigo-400">{filteredStudents.length}</span> student{filteredStudents.length !== 1 ? 's' : ''}
-          </div>
-          <button
-            onClick={() => setIsMobileFilterModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-full shadow hover:bg-gray-200 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+  const SortIcon = ({ column }: { column: string }) =>
+    sortConfig.column === column && sortConfig.direction ? (
+      sortConfig.direction === 'asc' ? <ArrowUp className="h-3 w-3 text-brand-600" /> : <ArrowDown className="h-3 w-3 text-brand-600" />
+    ) : (
+      <ArrowUpDown className="h-3 w-3 opacity-0 group-hover:opacity-60" />
+    );
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title={t('students')}
+        description={tr(`${students.length} students · ${registeredCount} registered`, `${students.length} طالب · ${registeredCount} مسجل`)}
+        actions={
+          <>
+            <button onClick={() => setIsShareModalOpen(true)} className="btn btn-secondary" title={tr('Share registration link', 'مشاركة رابط التسجيل')}>
+              <Share2 className="h-4 w-4" />
+              <span className="hidden sm:inline">{tr('Registration link', 'رابط التسجيل')}</span>
+            </button>
+            <Menu
+              trigger={({ toggle, open }) => (
+                <button onClick={toggle} aria-expanded={open} className="btn btn-secondary">
+                  <FileSpreadsheet className="h-4 w-4" />
+                  Excel
+                  <ChevronDown className="h-4 w-4 opacity-60" />
+                </button>
+              )}
+            >
+              {(close) => (
+                <div className="w-64">
+                  <MenuLabel>{t('Import')}</MenuLabel>
+                  <button className="menu-item" onClick={() => { downloadExcelTemplate(); close(); }}>
+                    <Download className="h-4 w-4 text-gray-400" />
+                    {tr('Download template', 'تحميل النموذج')}
+                  </button>
+                  <label className="menu-item">
+                    <Upload className="h-4 w-4 text-gray-400" />
+                    {tr('Add to existing students', 'إضافة إلى الطلاب الحاليين')}
+                    <input type="file" className="hidden" accept=".xlsx,.xls" onChange={(e) => { handleFileUpload(e, false); close(); }} />
+                  </label>
+                  <label className="menu-item menu-item-danger">
+                    <Upload className="h-4 w-4" />
+                    {tr('Replace all students…', 'استبدال جميع الطلاب…')}
+                    <input type="file" className="hidden" accept=".xlsx,.xls" onChange={(e) => { handleFileUpload(e, true); close(); }} />
+                  </label>
+                  <MenuDivider />
+                  <MenuLabel>{t('Export')}</MenuLabel>
+                  <button className="menu-item" onClick={() => { exportStudentsToExcel(students, '_all'); close(); }}>
+                    <Download className="h-4 w-4 text-gray-400" />
+                    {tr('All students', 'جميع الطلاب')}
+                    <span className="ms-auto text-xs tabular text-gray-400">{students.length}</span>
+                  </button>
+                  <button className="menu-item" onClick={() => { exportStudentsToExcel(selectedClassYearStudents, '_selected_year'); close(); }}>
+                    <Download className="h-4 w-4 text-gray-400" />
+                    {tr('Selected class year', 'السنة الدراسية المختارة')}
+                    <span className="ms-auto text-xs tabular text-gray-400">{selectedClassYearStudents.length}</span>
+                  </button>
+                  <button className="menu-item" onClick={() => { exportStudentsToExcel(sortedStudents, '_selected_year_filtered'); close(); }}>
+                    <Download className="h-4 w-4 text-gray-400" />
+                    {tr('Current view (with filters)', 'العرض الحالي (مع الفلاتر)')}
+                    <span className="ms-auto text-xs tabular text-gray-400">{sortedStudents.length}</span>
+                  </button>
+                </div>
+              )}
+            </Menu>
+            <button onClick={() => { resetForm(); setIsModalOpen(true); }} className="btn btn-primary">
+              <Plus className="h-4 w-4" />
+              {t('addStudent')}
+            </button>
+          </>
+        }
+      />
+
+      {/* Toolbar */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <SearchInput
+          className="flex-1"
+          value={searchTerm}
+          onChange={setSearchTerm}
+          placeholder={tr('Search by name, mobile, city or university…', 'ابحث بالاسم أو الجوال أو المدينة أو الجامعة…')}
+        />
+        <div className="flex gap-2">
+          <select
+            value={selectedClassYearFilter}
+            onChange={(e) => setSelectedClassYearFilter(e.target.value)}
+            className="input min-w-0 flex-1 sm:w-44 sm:flex-none"
+            aria-label={tr('Class year', 'السنة الدراسية')}
           >
-            <Filter className="h-5 w-5" />
-            Filters
+            <option value="all">{tr('All class years', 'جميع السنوات الدراسية')}</option>
+            {classYears.map((year) => (
+              <option key={year.id} value={year.id}>{year.year_range}</option>
+            ))}
+          </select>
+          <button onClick={() => setIsMobileFilterModalOpen(true)} className="btn btn-secondary">
+            <SlidersHorizontal className="h-4 w-4" />
+            <span className="hidden sm:inline">{t('Filters')}</span>
+            {activeFilters.length > 0 && <span className="badge badge-info px-1.5">{activeFilters.length}</span>}
+          </button>
+          <button onClick={() => setIsFilterModalOpen(true)} className="btn btn-secondary hidden lg:inline-flex" title={t('Columns')}>
+            <Columns3 className="h-4 w-4" />
+            <span className="hidden lg:inline">{t('Columns')}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Active filters */}
+      {activeFilters.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm text-gray-500 dark:text-gray-400">
+            <span className="tabular font-semibold text-gray-900 dark:text-white">{sortedStudents.length}</span> {tr('shown', 'معروض')}
+          </span>
+          {activeFilters.map((f) => (
+            <button key={f.key} onClick={f.clear} className="badge badge-info gap-1.5 py-1 hover:opacity-80" title={t('Reset')}>
+              {f.label}
+              <X className="h-3 w-3" />
+            </button>
+          ))}
+          <button onClick={resetAllFilters} className="text-sm font-medium text-brand-700 hover:underline dark:text-brand-300">
+            {t('Clear all')}
           </button>
         </div>
       )}
 
-      {/* DESKTOP TABLE VIEW */}
-      <div className="bg-white dark:bg-gray-800 shadow-lg rounded-lg overflow-hidden hidden sm:block">
-        <div className="overflow-x-auto relative">
-          <table className="w-full divide-y divide-gray-200 dark:divide-gray-700">
-            <thead className="bg-gray-50 dark:bg-gray-900">
+      {/* Table (laptop and up) */}
+      <div className="card hidden overflow-hidden lg:block">
+        <div className="overflow-x-auto">
+          <table className="data-table">
+            <thead>
               <tr>
-                {selectedColumns.includes('name') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">
-                    <div className="flex items-center">
-                      <span>
-                        Name
-                        <span className="ml-2 text-xs font-semibold text-indigo-600 dark:text-indigo-300">
-                          ({filteredStudents.length})
-                        </span>
-                      </span>
-                      <div className="flex items-center ml-1">
-                        <button
-                          onClick={() => handleSort('name')}
-                          className="focus:outline-none mr-1"
-                          title="Sort by name"
-                        >
-                          {sortConfig.column === 'name' ? (
-                            sortConfig.direction === 'asc' ? (
-                              <ArrowUp className="h-3 w-3 text-indigo-500" />
-                            ) : sortConfig.direction === 'desc' ? (
-                              <ArrowDown className="h-3 w-3 text-indigo-500" />
-                            ) : (
-                              <div className="h-3 w-3"></div>
-                            )
-                          ) : (
-                            <div className="h-3 w-3"></div>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  </th>
-                )}
-                {selectedColumns.includes('mobile') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">
-                    <div className="flex items-center">
-                      <span>Mobile</span>
-                      <button
-                        onClick={() => handleSort('mobile')}
-                        className="ml-1 focus:outline-none"
-                      >
-                        {sortConfig.column === 'mobile' ? (
-                          sortConfig.direction === 'asc' ? (
-                            <ArrowUp className="h-3 w-3 text-indigo-500" />
-                          ) : sortConfig.direction === 'desc' ? (
-                            <ArrowDown className="h-3 w-3 text-indigo-500" />
-                          ) : (
-                            <div className="h-3 w-3"></div>
-                          )
-                        ) : (
-                          <div className="h-3 w-3"></div>
-                        )}
+                {visibleColumns.map((id) => (
+                  <th key={id}>
+                    {sortableColumns.includes(id) ? (
+                      <button onClick={() => handleSort(id)} className="group inline-flex items-center gap-1 hover:text-gray-900 dark:hover:text-white">
+                        {columnLabel(id)}
+                        {id === 'name' && <span className="tabular font-normal text-gray-400">({sortedStudents.length})</span>}
+                        <SortIcon column={id} />
                       </button>
-                    </div>
+                    ) : (
+                      columnLabel(id)
+                    )}
                   </th>
-                )}
-                {selectedColumns.includes('city') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">
-                    <div className="flex items-center relative">
-                      <span>City</span>
-                      <div className="flex items-center ml-1">
-                        <button
-                          onClick={() => handleSort('city')}
-                          className="focus:outline-none mr-1"
-                        >
-                          {sortConfig.column === 'city' ? (
-                            sortConfig.direction === 'asc' ? (
-                              <ArrowUp className="h-3 w-3 text-indigo-500" />
-                            ) : sortConfig.direction === 'desc' ? (
-                              <ArrowDown className="h-3 w-3 text-indigo-500" />
-                            ) : (
-                              <div className="h-3 w-3"></div>
-                            )
-                          ) : (
-                            <div className="h-3 w-3"></div>
-                          )}
-                        </button>
-                        <button
-                          onClick={() => toggleColumnDropdown('city')}
-                          className="focus:outline-none"
-                        >
-                          <Filter className="h-3 w-3 text-gray-400 hover:text-indigo-500" />
-                        </button>
-                      </div>
-
-                      {columnDropdownOpen === 'city' && (
-                        <div className="absolute z-10 mt-1 top-full left-0 w-48 bg-white dark:bg-gray-800 shadow-lg rounded-md border border-gray-200 dark:border-gray-700">
-                          <div className="p-2 border-b border-gray-200 dark:border-gray-700">
-                            <div className="relative">
-                              <Search className="absolute left-2 top-1/2 transform -translate-y-1/2 h-3 w-3 text-gray-400" />
-                              <input
-                                type="text"
-                                placeholder="Search city..."
-                                className="w-full pl-7 pr-2 py-1 text-xs border border-gray-300 rounded-md focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                                value={citySearchTerm}
-                                onChange={(e) => setCitySearchTerm(e.target.value)}
-                                onClick={(e) => e.stopPropagation()}
-                              />
-                            </div>
-                          </div>
-                          <ul className="py-1 max-h-60 overflow-auto">
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                cityFilter === 'all'
-                                  ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setCityFilter('all');
-                                setCitySearchTerm('');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              All Cities
-                            </li>
-                            {filteredCities.map((city) => (
-                              <li
-                                key={city}
-                                className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                  cityFilter === city
-                                    ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                    : 'text-gray-900 dark:text-white'
-                                }`}
-                                onClick={() => {
-                                  setCityFilter(city);
-                                  setCitySearchTerm('');
-                                  toggleColumnDropdown(null);
-                                }}
-                              >
-                                {city}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  </th>
-                )}
-                {selectedColumns.includes('university') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">
-                    <div className="flex items-center relative">
-                      <span>University</span>
-                      <div className="flex items-center ml-1">
-                        <button
-                          onClick={() => handleSort('university')}
-                          className="focus:outline-none mr-1"
-                        >
-                          {sortConfig.column === 'university' ? (
-                            sortConfig.direction === 'asc' ? (
-                              <ArrowUp className="h-3 w-3 text-indigo-500" />
-                            ) : sortConfig.direction === 'desc' ? (
-                              <ArrowDown className="h-3 w-3 text-indigo-500" />
-                            ) : (
-                              <div className="h-3 w-3"></div>
-                            )
-                          ) : (
-                            <div className="h-3 w-3"></div>
-                          )}
-                        </button>
-                        <button
-                          onClick={() => toggleColumnDropdown('university')}
-                          className="focus:outline-none"
-                        >
-                          <Filter className="h-3 w-3 text-gray-400 hover:text-indigo-500" />
-                        </button>
-                      </div>
-
-                      {columnDropdownOpen === 'university' && (
-                        <div className="absolute z-10 mt-1 top-full left-0 w-64 bg-white dark:bg-gray-800 shadow-lg rounded-md border border-gray-200 dark:border-gray-700">
-                          <div className="p-2 border-b border-gray-200 dark:border-gray-700">
-                            <div className="relative">
-                              <Search className="absolute left-2 top-1/2 transform -translate-y-1/2 h-3 w-3 text-gray-400" />
-                              <input
-                                type="text"
-                                placeholder="Search university..."
-                                className="w-full pl-7 pr-2 py-1 text-xs border border-gray-300 rounded-md focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                                value={universitySearchTerm}
-                                onChange={(e) => setUniversitySearchTerm(e.target.value)}
-                                onClick={(e) => e.stopPropagation()}
-                              />
-                            </div>
-                          </div>
-                          <ul className="py-1 max-h-60 overflow-auto">
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                universityFilter === 'all'
-                                  ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setUniversityFilter('all');
-                                setUniversitySearchTerm('');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              All Universities
-                            </li>
-                            {filteredUniversities.map((university) => (
-                              <li
-                                key={university}
-                                className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                  universityFilter === university
-                                    ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                    : 'text-gray-900 dark:text-white'
-                                }`}
-                                onClick={() => {
-                                  setUniversityFilter(university);
-                                  setUniversitySearchTerm('');
-                                  toggleColumnDropdown(null);
-                                }}
-                              >
-                                {university}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  </th>
-                )}
-                {selectedColumns.includes('university_type') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">
-                    <div className="flex items-center relative">
-                      <span>University Type</span>
-                      <div className="flex items-center ml-1">
-                        <button
-                          onClick={() => toggleColumnDropdown('university_type')}
-                          className="focus:outline-none"
-                        >
-                          <Filter className="h-3 w-3 text-gray-400 hover:text-indigo-500" />
-                        </button>
-                      </div>
-
-                      {columnDropdownOpen === 'university_type' && (
-                        <div className="absolute z-10 mt-1 top-full left-0 w-40 bg-white dark:bg-gray-800 shadow-lg rounded-md border border-gray-200 dark:border-gray-700">
-                          <ul className="py-1">
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                universityTypeFilter === 'all'
-                                  ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setUniversityTypeFilter('all');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              All Types
-                            </li>
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                universityTypeFilter === 'حكومي'
-                                  ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setUniversityTypeFilter('حكومي');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              حكومي
-                            </li>
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                universityTypeFilter === 'خاص'
-                                  ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setUniversityTypeFilter('خاص');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              خاص
-                            </li>
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                universityTypeFilter === 'اخري'
-                                  ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setUniversityTypeFilter('اخري');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              أخرى
-                            </li>
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  </th>
-                )}
-                {selectedColumns.includes('working_days') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">
-                    <div className="flex items-center relative">
-                      <span>Working Days</span>
-                      <div className="flex items-center ml-1">
-                        <button
-                          onClick={() => toggleColumnDropdown('working_days')}
-                          className="focus:outline-none"
-                        >
-                          <Filter className="h-3 w-3 text-gray-400 hover:text-indigo-500" />
-                        </button>
-                      </div>
-
-                      {columnDropdownOpen === 'working_days' && (
-                        <div className="absolute z-10 mt-1 top-full left-0 w-48 bg-white dark:bg-gray-800 shadow-lg rounded-md border border-gray-200 dark:border-gray-700">
-                          <ul className="py-1 max-h-60 overflow-auto">
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                workingDaysFilter === 'all'
-                                  ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setWorkingDaysFilter('all');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              All Working Days
-                            </li>
-                            {workingDays.map((workingDay) => (
-                              <li
-                                key={workingDay.id}
-                                className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                  workingDaysFilter === workingDay.id
-                                    ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                    : 'text-gray-900 dark:text-white'
-                                }`}
-                                onClick={() => {
-                                  setWorkingDaysFilter(workingDay.id);
-                                  toggleColumnDropdown(null);
-                                }}
-                              >
-                                {workingDay.name} ({workingDay.days.join(', ')})
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  </th>
-                )}
-                {selectedColumns.includes('status') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">
-                    {/* Updated table header text */}
-                    <div className="flex items-center relative">
-                      <span>Patients In Progress</span>
-                      {/* Remove status sorting/filtering buttons */}
-                    </div>
-                  </th>
-                )}
-                {selectedColumns.includes('registration') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">
-                    <div className="flex items-center relative">
-                      <span>Registration</span>
-                      <div className="flex items-center ml-1">
-                        <button
-                          onClick={() => handleSort('registration')}
-                          className="focus:outline-none mr-1"
-                        >
-                          {sortConfig.column === 'registration' ? (
-                            sortConfig.direction === 'asc' ? (
-                              <ArrowUp className="h-3 w-3 text-indigo-500" />
-                            ) : sortConfig.direction === 'desc' ? (
-                              <ArrowDown className="h-3 w-3 text-indigo-500" />
-                            ) : (
-                              <div className="h-3 w-3"></div>
-                            )
-                          ) : (
-                            <div className="h-3 w-3"></div>
-                          )}
-                        </button>
-                        <button
-                          onClick={() => toggleColumnDropdown('registration')}
-                          className="focus:outline-none"
-                        >
-                          <Filter className="h-3 w-3 text-gray-400 hover:text-indigo-500" />
-                        </button>
-                      </div>
-
-                      {columnDropdownOpen === 'registration' && (
-                        <div className="absolute z-10 mt-1 top-full left-0 w-32 bg-white dark:bg-gray-800 shadow-lg rounded-md border border-gray-200 dark:border-gray-700">
-                          <ul className="py-1">
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                registrationFilter === 'all'
-                                  ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setRegistrationFilter('all');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              All
-                            </li>
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                registrationFilter === 'registered'
-                                  ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setRegistrationFilter('registered');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              Registered
-                            </li>
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                registrationFilter === 'unregistered'
-                                  ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setRegistrationFilter('unregistered');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              Unregistered
-                            </li>
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                registrationFilter === 'recently_unregistered'
-                                  ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200 font-semibold'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setRegistrationFilter('recently_unregistered');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              Recently Unregistered
-                            </li>
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                registrationFilter === 'pending'
-                                  ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setRegistrationFilter('pending');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              Pending
-                            </li>
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  </th>
-                )}
-                {selectedColumns.includes('registration_end_date') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">
-                    <div className="flex items-center relative">
-                      <span>Registration End Date</span>
-                      <button
-                        onClick={() => toggleColumnDropdown('registration_end_date')}
-                        className="focus:outline-none ml-1"
-                      >
-                        <Filter className="h-3 w-3 text-gray-400 hover:text-indigo-500" />
-                      </button>
-                      {columnDropdownOpen === 'registration_end_date' && (
-                        <div className="absolute z-10 mt-1 top-full left-0 w-48 bg-white dark:bg-gray-800 shadow-lg rounded-md border border-gray-200 dark:border-gray-700">
-                          <ul className="py-1 max-h-60 overflow-auto">
-                            <li
-                              className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                registrationEndDateFilter === 'all'
-                                  ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                  : 'text-gray-900 dark:text-white'
-                              }`}
-                              onClick={() => {
-                                setRegistrationEndDateFilter('all');
-                                toggleColumnDropdown(null);
-                              }}
-                            >
-                              All Dates
-                            </li>
-                            {uniqueRegistrationEndDates.map(date => (
-                              <li
-                                key={date}
-                                className={`px-3 py-1 text-xs cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                                  registrationEndDateFilter === date
-                                    ? 'bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-300'
-                                    : 'text-gray-900 dark:text-white'
-                                }`}
-                                onClick={() => {
-                                  setRegistrationEndDateFilter(date);
-                                  toggleColumnDropdown(null);
-                                }}
-                              >
-                                {date}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  </th>
-                )}
-                {selectedColumns.includes('absences') && (
-                  <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">
-                    Absences
-                  </th>
-                )}
-                <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider whitespace-nowrap">Actions</th>
+                ))}
+                <th className="col-sticky text-end">
+                  <span className="sr-only">{t('Actions')}</span>
+                </th>
               </tr>
             </thead>
-            <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
+            <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={selectedColumns.length + 1} className="px-6 py-4 text-center text-gray-500 dark:text-gray-400">
-                    Loading...
+                  <td colSpan={visibleColumns.length + 1} className="p-0">
+                    <TableSkeleton cols={Math.min(visibleColumns.length, 6)} />
                   </td>
                 </tr>
               ) : paginatedStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={selectedColumns.length + 1} className="px-6 py-4 text-center text-gray-500 dark:text-gray-400">
-                    No students found
+                  <td colSpan={visibleColumns.length + 1}>
+                    <EmptyState
+                      icon={<GraduationCap className="h-5 w-5" />}
+                      title={students.length === 0 ? tr('No students yet', 'لا يوجد طلاب بعد') : t('No results')}
+                      description={students.length === 0 ? tr('Add a student or share the registration link.', 'أضف طالباً أو شارك رابط التسجيل.') : t('Nothing matches these filters.')}
+                      action={activeFilters.length > 0 ? <button className="btn btn-secondary" onClick={resetAllFilters}>{t('Clear filters')}</button> : undefined}
+                    />
                   </td>
                 </tr>
               ) : (
                 paginatedStudents.map((student) => (
-                  <tr key={student.id} className="hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors duration-200">
-                    {selectedColumns.includes('name') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-white">{student.name}</td>
-                    )}
-                    {selectedColumns.includes('mobile') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                        <div className="flex items-center gap-2">
-                          <span>{student.mobile}</span>
-                          {student.mobile && (
-                            <a
-                              href={formatWhatsAppUrl(student.mobile)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title={t('contactWhatsApp')}
-                              className="text-emerald-500 hover:text-emerald-600 transition-colors p-1"
-                            >
-                              <WhatsAppIcon className="h-4 w-4" />
-                            </a>
-                          )}
-                        </div>
-                      </td>
-                    )}
-                    {selectedColumns.includes('city') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">{student.city}</td>
-                    )}
-                    {selectedColumns.includes('university') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">{student.university}</td>
-                    )}
-                    {selectedColumns.includes('university_type') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                        {student.university_type || 'N/A'}
-                      </td>
-                    )}
-                    {selectedColumns.includes('working_days') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                        {(student as StudentWithDetails).working_days?.days?.join(', ') || ''}
-                      </td>
-                    )}
-                    {selectedColumns.includes('status') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap">
-                         {/* Updated status display */}
-                        {student.registration_status === 'registered' ? (
-                           <span className={`inline-flex text-xs leading-5 font-semibold rounded-full px-2 py-1 ${(() => {
-                             if (student.registration_status !== 'registered') return 'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200';
-
-                             const patientsInProgress = student.patients_in_progress || 0;
-                             const limit = (student as StudentWithDetails).effective_limit || 2;
-
-                             // Calculate ratio (0 to 1)
-                             const ratio = patientsInProgress / limit;
-
-                             if (ratio === 0) return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200'; // Available (0/limit)
-                             if (ratio < 0.5) return 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200'; // Less than half (1/3, etc)
-                             if (ratio < 1) return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200'; // More than half but not full (2/3, etc)
-                             return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'; // Full (limit/limit)
-                           })()}`}>
-                            {student.patients_in_progress || 0} / {(student as StudentWithDetails).effective_limit}
-                          </span>
-                        ) : (
-                           <span className="inline-flex text-xs leading-5 font-semibold rounded-full px-2 py-1 bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300">
-                             -
-                           </span>
-                        )}
-                      </td>
-                    )}
-                    {selectedColumns.includes('registration') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap">
-                        <span className={`inline-flex text-xs leading-5 font-semibold rounded-full px-2 py-1 ${
-                          student.registration_status === 'registered'
-                            ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200'
-                            : student.registration_status === 'unregistered'
-                            ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'
-                            : student.registration_status === 'recently_unregistered'
-                            ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'
-                            : 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200'
-                        }`}>
-                          {student.registration_status.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}
-                        </span>
-                      </td>
-                    )}
-                    {selectedColumns.includes('registration_end_date') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                        {student.registration_end_date ? new Date(student.registration_end_date).toLocaleDateString('en-GB') : 'N/A'}
-                      </td>
-                    )}
-                    {selectedColumns.includes('absences') && (
-                      <td className="px-4 sm:px-6 py-4 whitespace-nowrap">
-                        <button
-                          onClick={() => openAbsenceModal(student)}
-                          className={`inline-flex items-center gap-1 text-xs font-semibold rounded-full px-2.5 py-1 transition-colors ${
-                            (studentAbsenceStats[student.id]?.totalWeight || 0) > 0
-                              ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 hover:bg-rose-200'
-                              : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-400 hover:bg-gray-200'
-                          }`}
-                          title={t('absenceReport')}
-                        >
-                          <CalendarX className="h-3.5 w-3.5 text-rose-500" />
-                          <span>{studentAbsenceStats[student.id]?.totalWeight || 0} days</span>
-                        </button>
-                      </td>
-                    )}
-                    <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm space-x-2">
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => openAbsenceModal(student)}
-                          className="relative text-rose-500 hover:text-rose-600 dark:text-rose-400 dark:hover:text-rose-300 transition-colors duration-200"
-                          title={t('absenceReport')}
-                        >
-                          <CalendarX className="h-5 w-5" />
-                          {studentAbsenceStats[student.id]?.totalWeight > 0 && (
-                            <span className="absolute -top-1.5 -right-1.5 min-w-[1.1rem] h-4 text-[10px] font-bold text-white bg-rose-600 rounded-full flex items-center justify-center px-1 animate-pulse">
-                              {studentAbsenceStats[student.id].totalWeight}
-                            </span>
-                          )}
-                        </button>
-                        <button
-                          onClick={() => openNotesModal(student)}
-                          className="relative text-amber-500 hover:text-amber-600 dark:text-amber-400 dark:hover:text-amber-300 transition-colors duration-200"
-                          title={t('notes')}
-                        >
-                          <FileText className="h-5 w-5" />
-                          {studentsWithNotes.has(student.id) && (
-                            <span className="absolute -top-1 -right-1 h-2.5 w-2.5 bg-amber-500 rounded-full ring-2 ring-white dark:ring-gray-800 animate-pulse" />
-                          )}
-                        </button>
-                        <button
-                          onClick={() => handleEdit(student)}
-                          className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400 dark:hover:text-indigo-300 transition-colors duration-200"
-                          title="Edit"
-                        >
-                          <Edit className="h-5 w-5" />
-                        </button>
-
-                        <button
-                          onClick={() => handleDelete(student.id)}
-                          className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 transition-colors duration-200"
-                          title="Delete"
-                        >
-                          <Trash2 className="h-5 w-5" />
-                        </button>
-                        <button
-                          onClick={() => openInfoModal(student)}
-                          className="text-blue-600 hover:text-blue-900 dark:text-blue-400 dark:hover:text-blue-300 transition-colors duration-200"
-                          title="Info"
-                        >
-                          <Info className="h-5 w-5" />
-                        </button>
-                         {/* Updated condition for Add Patient button */}
-                        {student.registration_status === 'registered' && (student.patients_in_progress || 0) < (student as StudentWithDetails).effective_limit && (
-                          <button
-                            onClick={() => openAddPatientModal(student)}
-                            className="text-green-600 hover:text-green-900 dark:text-green-400 dark:hover:text-green-300 transition-colors duration-200"
-                            title="Add Patient"
-                          >
-                            <Plus className="h-5 w-5" />
-                          </button>
-                        )}
-                      </div>
+                  <tr key={student.id}>
+                    {visibleColumns.map((id) => (
+                      <td key={id}>{renderStudentCell(student, id)}</td>
+                    ))}
+                    <td className="col-sticky py-1.5">
+                      <StudentRowActions student={student} />
                     </td>
                   </tr>
                 ))
@@ -3238,102 +2454,56 @@ export function StudentsPage() {
             </tbody>
           </table>
         </div>
-        {/* Pagination Controls */}
-        {totalPages > 1 && (
-          <div className="flex items-center justify-between px-4 py-3 bg-gray-50 dark:bg-gray-900 border-t border-gray-200 dark:border-gray-700">
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                disabled={currentPage === 1}
-                className="px-3 py-1 rounded-md bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-600 disabled:opacity-50"
-              >
-                Previous
-              </button>
-              <span className="text-sm text-gray-700 dark:text-gray-300">
-                Page {currentPage} of {totalPages}
-              </span>
-              <button
-                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                disabled={currentPage === totalPages}
-                className="px-3 py-1 rounded-md bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-600 disabled:opacity-50"
-              >
-                Next
-              </button>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm text-gray-700 dark:text-gray-300">Rows per page:</span>
-              <select
-                value={rowsPerPage}
-                onChange={e => setRowsPerPage(Number(e.target.value))}
-                className="rounded-md border-gray-300 text-sm dark:bg-gray-700 dark:text-white"
-              >
-                {[10, 20, 50, 100].map(size => (
-                  <option key={size} value={size}>{size}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-        )}
+        <Pagination
+          page={currentPage}
+          pageCount={totalPages}
+          onPage={setCurrentPage}
+          pageSize={rowsPerPage}
+          onPageSize={setRowsPerPage}
+          total={sortedStudents.length}
+        />
       </div>
 
-      {/* Filter Columns Modal */}
-      {isFilterModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white dark:bg-gray-800 rounded-lg p-6 w-full max-w-md">
-            <div className="flex justify-between items-center mb-4">
-              <h2 className="text-xl font-semibold text-gray-900 dark:text-white">Filter Columns</h2>
-              <button
-                onClick={() => setIsFilterModalOpen(false)}
-                className="text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
-              >
-                <X className="h-6 w-6" />
-              </button>
-            </div>
-
-            <div className="space-y-4 max-h-80 overflow-y-auto">
-              {availableColumns.map((column) => (
-                <label key={column.id} className="flex items-center space-x-3">
-                  <input
-                    type="checkbox"
-                    checked={selectedColumns.includes(column.id)}
-                    onChange={(e) => {
-                      if (e.target.checked) {
-                        setSelectedColumns([...selectedColumns, column.id]);
-                      } else {
-                        setSelectedColumns(selectedColumns.filter(c => c !== column.id));
-                      }
-                    }}
-                    className="rounded border-gray-300 text-indigo-600 focus:ring-2 focus:ring-indigo-500"
-                  />
-                  <span className="text-gray-700 dark:text-gray-300">{column.label}</span>
-                </label>
-              ))}
-            </div>
-
-            <div className="flex justify-between mt-6">
-              <button
-                onClick={() => {
-                  // Select all columns
-                  setSelectedColumns(availableColumns.map(col => col.id));
-                }}
-                className="px-4 py-2 bg-gray-200 text-gray-800 rounded-md hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600"
-              >
-                Select All
-              </button>
-              <button
-                onClick={() => setIsFilterModalOpen(false)}
-                className="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700"
-              >
-                Apply Filters
-              </button>
-            </div>
-          </div>
+      {/* Column picker */}
+      <Modal
+        open={isFilterModalOpen}
+        onClose={() => setIsFilterModalOpen(false)}
+        title={t('Columns')}
+        description={tr('Choose what the table shows.', 'اختر ما يظهر في الجدول.')}
+        icon={<Columns3 className="h-[18px] w-[18px]" />}
+        size="sm"
+        footer={
+          <>
+            <button className="btn btn-ghost sm:me-auto" onClick={() => setSelectedColumns(availableColumns.map((c) => c.id))}>
+              {t('Show all')}
+            </button>
+            <button className="btn btn-primary" onClick={() => setIsFilterModalOpen(false)}>
+              {t('Apply')}
+            </button>
+          </>
+        }
+      >
+        <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+          {availableColumns.map((column) => (
+            <label key={column.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-sm text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-800">
+              <input
+                type="checkbox"
+                className="h-4 w-4"
+                checked={selectedColumns.includes(column.id)}
+                disabled={column.id === 'name'}
+                onChange={(e) =>
+                  setSelectedColumns(e.target.checked ? [...selectedColumns, column.id] : selectedColumns.filter((c) => c !== column.id))
+                }
+              />
+              {columnLabel(column.id)}
+            </label>
+          ))}
         </div>
-      )}
+      </Modal>
 
       {/* Add/Edit Student Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-2 sm:p-4 z-50 overflow-y-auto">
+        <div className="modal-overlay">
           <div className="bg-white dark:bg-gray-800 rounded-lg p-4 sm:p-6 w-full max-w-2xl mx-auto my-4 sm:my-8">
             <div className="flex justify-between items-center mb-4">
               <h2 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white">
@@ -3356,24 +2526,24 @@ export function StudentsPage() {
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
+            <form onSubmit={handleSubmit} className="space-y-4 max-h-[70vh] overflow-y-auto pe-1">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     Name
                   </label>
                   <input
                     type="text"
                     value={newStudent.name}
                     onChange={(e) => setNewStudent({ ...newStudent, name: e.target.value })}
-                    className="w-full p-2 sm:p-2.5 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm sm:text-base"
+                    className="input"
                     placeholder="Enter full name (at least 4 names)"
                   />
                   <p className="text-xs text-gray-500 mt-1">Full name should include at least 4 names</p>
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     Mobile
                   </label>
                   <input
@@ -3385,7 +2555,7 @@ export function StudentsPage() {
                         setNewStudent({ ...newStudent, mobile: e.target.value });
                       }
                     }}
-                    className="w-full p-2 sm:p-2.5 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm sm:text-base"
+                    className="input"
                     placeholder="Enter 11-digit mobile number"
                     maxLength={11}
                     inputMode="numeric"
@@ -3394,9 +2564,9 @@ export function StudentsPage() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     {language === 'ar' ? 'الرقم القومي' : 'National ID'}
-                    <span className="ml-1 text-xs text-gray-400 font-normal">({language === 'ar' ? 'اختياري' : 'optional'})</span>
+                    <span className="ms-1 text-xs text-gray-400 font-normal">({language === 'ar' ? 'اختياري' : 'optional'})</span>
                   </label>
                   <input
                     type="text"
@@ -3411,7 +2581,7 @@ export function StudentsPage() {
                       }
                       setNewStudent(updated);
                     }}
-                    className="w-full p-2 sm:p-2.5 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm sm:text-base font-mono"
+                    className="input font-mono"
                     placeholder={language === 'ar' ? 'أدخل الرقم القومي (14 رقم)' : 'Enter 14-digit national ID'}
                     maxLength={14}
                   />
@@ -3421,15 +2591,15 @@ export function StudentsPage() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     {language === 'ar' ? 'تاريخ الميلاد' : 'Date of Birth'}
-                    <span className="ml-1 text-xs text-gray-400 font-normal">({language === 'ar' ? 'اختياري' : 'optional'})</span>
+                    <span className="ms-1 text-xs text-gray-400 font-normal">({language === 'ar' ? 'اختياري' : 'optional'})</span>
                   </label>
                   <input
                     type="date"
                     value={toDateInputValue(newStudent.birth_date)}
                     onChange={(e) => setNewStudent({ ...newStudent, birth_date: e.target.value || null })}
-                    className="w-full p-2 sm:p-2.5 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm sm:text-base"
+                    className="input"
                   />
                   {newStudent.birth_date && (
                     <p className="text-xs text-indigo-500 mt-1">
@@ -3439,7 +2609,7 @@ export function StudentsPage() {
                 </div>
 
                 <div className="relative">
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     City
                   </label>
                   <input
@@ -3454,7 +2624,7 @@ export function StudentsPage() {
                       // Delay hiding dropdown to allow for selection
                       setTimeout(() => setShowCityDropdown(false), 200);
                     }}
-                    className="w-full p-2 sm:p-2.5 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm sm:text-base"
+                    className="input"
                     placeholder="Enter city"
                   />
                   {showCityDropdown && filteredCitiesForInput.length > 0 && (
@@ -3476,7 +2646,7 @@ export function StudentsPage() {
                 </div>
 
                 <div className="relative">
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     University
                   </label>
                   <input
@@ -3491,7 +2661,7 @@ export function StudentsPage() {
                       // Delay hiding dropdown to allow for selection
                       setTimeout(() => setShowUniversityDropdown(false), 200);
                     }}
-                    className="w-full p-2 sm:p-2.5 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm sm:text-base"
+                    className="input"
                     placeholder="Enter university"
                   />
                   {showUniversityDropdown && filteredUniversitiesForInput.length > 0 && (
@@ -3513,14 +2683,13 @@ export function StudentsPage() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     University Type
                   </label>
                   <select
                     value={newStudent.university_type}
                     onChange={(e) => setNewStudent({ ...newStudent, university_type: e.target.value as 'حكومي' | 'خاص' | 'اخري' })}
-                    className="w-full p-2 sm:p-2.5 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm sm:text-base appearance-none bg-no-repeat bg-right pr-8"
-                    style={{ backgroundImage: 'url("data:image/svg+xml,%3csvg xmlns=\'http://www.w3.org/2000/svg\' fill=\'none\' viewBox=\'0 0 20 20\'%3e%3cpath stroke=\'%236b7280\' stroke-linecap=\'round\' stroke-linejoin=\'round\' stroke-width=\'1.5\' d=\'M6 8l4 4 4-4\'/%3e%3c/svg%3e")', backgroundSize: '1.5em 1.5em' }}
+                    className="input"
                   >
                     <option value="حكومي">حكومي</option>
                     <option value="خاص">خاص</option>
@@ -3529,14 +2698,13 @@ export function StudentsPage() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     Working Days
                   </label>
                   <select
-                    value={newStudent.working_days_id}
+                    value={newStudent.working_days_id || ''}
                     onChange={(e) => setNewStudent({ ...newStudent, working_days_id: e.target.value })}
-                    className="w-full p-2 sm:p-2.5 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm sm:text-base appearance-none bg-no-repeat bg-right pr-8"
-                    style={{ backgroundImage: 'url("data:image/svg+xml,%3csvg xmlns=\'http://www.w3.org/2000/svg\' fill=\'none\' viewBox=\'0 0 20 20\'%3e%3cpath stroke=\'%236b7280\' stroke-linecap=\'round\' stroke-linejoin=\'round\' stroke-width=\'1.5\' d=\'M6 8l4 4 4-4\'/%3e%3c/svg%3e")', backgroundSize: '1.5em 1.5em' }}
+                    className="input"
                   >
                     <option value="">Select working days</option>
                     {workingDays.map((group) => (
@@ -3548,14 +2716,13 @@ export function StudentsPage() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     Class Year
                   </label>
                   <select
                     value={newStudent.class_year_id || ''}
                     onChange={(e) => setNewStudent({ ...newStudent, class_year_id: e.target.value })}
-                    className="w-full p-2 sm:p-2.5 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm sm:text-base appearance-none bg-no-repeat bg-right pr-8"
-                    style={{ backgroundImage: 'url("data:image/svg+xml,%3csvg xmlns=\'http://www.w3.org/2000/svg\' fill=\'none\' viewBox=\'0 0 20 20\'%3e%3cpath stroke=\'%236b7280\' stroke-linecap=\'round\' stroke-linejoin=\'round\' stroke-width=\'1.5\' d=\'M6 8l4 4 4-4\'/%3e%3c/svg%3e")', backgroundSize: '1.5em 1.5em' }}
+                    className="input"
                   >
                     <option value="">Select class year</option>
                     {classYears.map((year) => (
@@ -3567,7 +2734,7 @@ export function StudentsPage() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     Registration Status
                   </label>
                   <select
@@ -3579,8 +2746,7 @@ export function StudentsPage() {
                         registration_status: newStatus,
                       });
                     }}
-                    className="w-full p-2 sm:p-2.5 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm sm:text-base appearance-none bg-no-repeat bg-right pr-8"
-                    style={{ backgroundImage: 'url("data:image/svg+xml,%3csvg xmlns=\'http://www.w3.org/2000/svg\' fill=\'none\' viewBox=\'0 0 20 20\'%3e%3cpath stroke=\'%236b7280\' stroke-linecap=\'round\' stroke-linejoin=\'round\' stroke-width=\'1.5\' d=\'M6 8l4 4 4-4\'/%3e%3c/svg%3e")', backgroundSize: '1.5em 1.5em' }}
+                    className="input"
                   >
                     <option value="pending">Pending</option>
                     <option value="registered">Registered</option>
@@ -3589,26 +2755,26 @@ export function StudentsPage() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     Registration Start Date
                   </label>
                   <input
                     type="date"
                     value={toDateInputValue(newStudent.registration_start_date)}
                     onChange={(e) => setNewStudent({ ...newStudent, registration_start_date: e.target.value || null })}
-                    className="w-full p-2 sm:p-2.5 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm sm:text-base"
+                    className="input"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     Registration End Date
                   </label>
                   <input
                     type="date"
                     value={toDateInputValue(newStudent.registration_end_date)}
                     onChange={(e) => setNewStudent({ ...newStudent, registration_end_date: e.target.value || null })}
-                    className="w-full p-2 sm:p-2.5 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm sm:text-base"
+                    className="input"
                   />
                 </div>
 
@@ -3621,13 +2787,13 @@ export function StudentsPage() {
                     setIsModalOpen(false);
                     resetForm();
                   }}
-                  className="w-full sm:w-auto px-4 py-2 text-gray-700 bg-gray-100 rounded-md hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600 text-sm sm:text-base"
+                  className="btn btn-secondary w-full sm:w-auto"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="w-full sm:w-auto px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 text-sm sm:text-base"
+                  className="btn btn-primary w-full sm:w-auto"
                 >
                   {isEditMode ? 'Save Changes' : 'Add Student'}
                 </button>
@@ -3639,13 +2805,13 @@ export function StudentsPage() {
 
       {/* Student Info Modal */}
       {isInfoModalOpen && selectedStudent && (
-        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-3 z-50 transition-opacity duration-300 overflow-y-auto">
-          <div className="bg-white dark:bg-gray-800 rounded-xl p-4 sm:p-6 w-full max-w-lg mx-2 sm:mx-4 shadow-2xl transform transition-transform duration-300 scale-100 my-4">
+        <div className="modal-overlay">
+          <div className="card p-4 sm:p-6 w-full max-w-lg mx-2 sm:mx-4 transform scale-100 my-4">
             <div className="flex justify-between items-center border-b dark:border-gray-700 pb-3 mb-4">
               <h2 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white">Student Profile</h2>
               <button
                 onClick={() => setIsInfoModalOpen(false)}
-                className="absolute top-2 right-2 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+                className="absolute top-2 end-2 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
                 aria-label="Close"
               >
                 <X className="h-5 w-5 sm:h-6 sm:w-6" />
@@ -3667,14 +2833,14 @@ export function StudentsPage() {
                 </span>
                  {/* Updated status display */}
                  {selectedStudent.registration_status === 'registered' && (
-                   <span className={`inline-flex text-xs font-semibold rounded-full px-2 py-1 ${ (selectedStudent.patients_in_progress || 0) < (selectedStudent as StudentWithDetails).effective_limit ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' : 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'}`}>
+                   <span className={`inline-flex text-xs font-semibold rounded-full px-2 py-1 ${ (selectedStudent.patients_in_progress || 0) < ((selectedStudent as StudentWithDetails).effective_limit || 2) ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' : 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'}`}>
                       Patients: {selectedStudent.patients_in_progress || 0} / {(selectedStudent as StudentWithDetails).effective_limit}
                     </span>
                 )}
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 max-h-[60vh] overflow-y-auto pr-1">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 max-h-[60vh] overflow-y-auto pe-1">
               <div className="space-y-3 sm:space-y-4">
                 <div className="hidden md:block">
                   <label className="block text-sm font-medium text-gray-500 dark:text-gray-400 mb-1">Name</label>
@@ -3690,7 +2856,7 @@ export function StudentsPage() {
                         href={formatWhatsAppUrl(selectedStudent.mobile)}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-md transition-colors shadow-sm"
+                        className="btn btn-success btn-sm inline-flex"
                       >
                         <WhatsAppIcon className="h-3.5 w-3.5" />
                         <span>{t('contactWhatsApp')}</span>
@@ -3731,7 +2897,7 @@ export function StudentsPage() {
                   <select
                     value={selectedStudent.registration_status}
                     onChange={(e) => handleInfoStatusChange(e.target.value as Student['registration_status'])}
-                    className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm"
+                    className="input"
                     aria-label="Registration Status"
                   >
                     <option value="pending">Pending</option>
@@ -3761,7 +2927,7 @@ export function StudentsPage() {
                       setIsInfoModalOpen(false);
                       openAbsenceModal(target);
                     }}
-                    className="flex items-center gap-2 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-lg shadow transition-colors"
+                    className="btn btn-danger btn-sm flex"
                   >
                     <CalendarX className="h-4 w-4" />
                     <span>{t('absenceReport')}</span>
@@ -3771,7 +2937,7 @@ export function StudentsPage() {
                  {/* Updated status display */}
                 <div className="hidden md:block">
                   <label className="block text-xs sm:text-sm font-medium text-gray-500 dark:text-gray-400 mb-1">Patients Assigned</label>
-                   <span className={`inline-flex text-xs leading-5 font-semibold rounded-full px-2 py-1 ${ (selectedStudent.patients_in_progress || 0) < (selectedStudent as StudentWithDetails).effective_limit ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' : 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'}`}>
+                   <span className={`inline-flex text-xs leading-5 font-semibold rounded-full px-2 py-1 ${ (selectedStudent.patients_in_progress || 0) < ((selectedStudent as StudentWithDetails).effective_limit || 2) ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200' : 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'}`}>
                       {selectedStudent.patients_in_progress || 0} / {(selectedStudent as StudentWithDetails).effective_limit}
                     </span>
                 </div>
@@ -3780,7 +2946,7 @@ export function StudentsPage() {
                   <label className="block text-xs sm:text-sm font-medium text-gray-500 dark:text-gray-400 mb-1">Patients in Progress</label>
                   <div className="flex items-center">
                     <span className="text-lg sm:text-xl font-bold text-indigo-600 dark:text-indigo-400">{selectedStudent.patients_in_progress}</span>
-                    <span className="ml-2 text-xs sm:text-sm text-gray-600 dark:text-gray-400">patients</span>
+                    <span className="ms-2 text-xs sm:text-sm text-gray-600 dark:text-gray-400">patients</span>
                   </div>
                 </div>
 
@@ -3788,7 +2954,7 @@ export function StudentsPage() {
                   <label className="block text-xs sm:text-sm font-medium text-gray-500 dark:text-gray-400 mb-1">Patients Completed</label>
                   <div className="flex items-center">
                     <span className="text-lg sm:text-xl font-bold text-green-600 dark:text-green-400">{selectedStudent.patients_completed}</span>
-                    <span className="ml-2 text-xs sm:text-sm text-gray-600 dark:text-gray-400">patients</span>
+                    <span className="ms-2 text-xs sm:text-sm text-gray-600 dark:text-gray-400">patients</span>
                   </div>
                 </div>
               </div>
@@ -3809,20 +2975,20 @@ export function StudentsPage() {
                   type="date"
                   value={periodForm.start_date}
                   onChange={(e) => setPeriodForm({ ...periodForm, start_date: e.target.value })}
-                  className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm"
+                  className="input"
                   aria-label="Period start date"
                 />
                 <input
                   type="date"
                   value={periodForm.end_date}
                   onChange={(e) => setPeriodForm({ ...periodForm, end_date: e.target.value })}
-                  className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white text-sm"
+                  className="input"
                   aria-label="Period end date"
                 />
                 <div className="flex gap-2">
                   <button
                     type="submit"
-                    className="px-3 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 text-sm"
+                    className="btn btn-primary"
                   >
                     {editingPeriodId ? 'Update' : 'Add'}
                   </button>
@@ -3830,7 +2996,7 @@ export function StudentsPage() {
                     <button
                       type="button"
                       onClick={resetPeriodForm}
-                      className="px-3 py-2 bg-gray-100 text-gray-700 rounded-md hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 text-sm"
+                      className="btn btn-secondary"
                     >
                       Cancel
                     </button>
@@ -3838,7 +3004,7 @@ export function StudentsPage() {
                 </div>
               </form>
 
-              <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+              <div className="space-y-2 max-h-44 overflow-y-auto pe-1">
                 {selectedStudentPeriods.length === 0 ? (
                   <p className="text-sm text-gray-500 dark:text-gray-400">No saved periods yet.</p>
                 ) : (
@@ -3876,7 +3042,7 @@ export function StudentsPage() {
             <div className="flex justify-end mt-6 pt-4 border-t dark:border-gray-700">
               <button
                 onClick={() => setIsInfoModalOpen(false)}
-                className="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors duration-200 flex items-center text-sm sm:text-base"
+                className="btn btn-primary flex"
               >
                 Close
               </button>
@@ -3886,8 +3052,8 @@ export function StudentsPage() {
       )}
 
       {isAddPatientModalOpen && (
-        <div className="fixed inset-0 z-50 overflow-auto bg-black bg-opacity-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+        <div className="modal-overlay">
+          <div className="card max-w-4xl w-full max-h-[90vh] overflow-y-auto">
             <div className="p-6">
               <div className="flex justify-between items-center mb-4">
                 <h2 className="text-xl font-bold text-gray-900 dark:text-white">Add New Patient</h2>
@@ -3906,33 +3072,33 @@ export function StudentsPage() {
               <form onSubmit={handleAddPatientFromStudent} className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Ticket Number
                     </label>
                     <input
                       type="text"
                       value={addPatientForm.ticket_number}
                       onChange={(e) => setAddPatientForm({ ...addPatientForm, ticket_number: e.target.value })}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       placeholder="Enter ticket number"
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Patient Name
                     </label>
                     <input
                       type="text"
                       value={addPatientForm.name}
                       onChange={(e) => setAddPatientForm({ ...addPatientForm, name: e.target.value })}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       placeholder="Enter patient name"
                     />
                   </div>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Mobile Number
                     </label>
                     <input
@@ -3944,20 +3110,20 @@ export function StudentsPage() {
                           setAddPatientForm({ ...addPatientForm, mobile: value || null });
                         }
                       }}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       placeholder="Enter mobile number (optional)"
                       maxLength={11}
                     />
                     <p className="text-xs text-gray-500 mt-1">Mobile number must be exactly 11 digits if provided</p>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Working Days
                     </label>
                     <select
                       value={addPatientForm.working_days_id || ''}
                       onChange={(e) => setAddPatientForm({ ...addPatientForm, working_days_id: e.target.value })}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       disabled
                     >
                       <option value="">Select working days</option>
@@ -3969,13 +3135,13 @@ export function StudentsPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Class Year
                     </label>
                     <select
                       value={addPatientForm.class_year_id || ''}
                       onChange={(e) => setAddPatientForm({ ...addPatientForm, class_year_id: e.target.value })}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       disabled
                     >
                       <option value="">Select class year</option>
@@ -3987,7 +3153,7 @@ export function StudentsPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                    <label className="label">
                       Age (Optional)
                     </label>
                     <input
@@ -3997,20 +3163,20 @@ export function StudentsPage() {
                         const value = e.target.value ? parseInt(e.target.value) : undefined;
                         setAddPatientForm({ ...addPatientForm, age: value });
                       }}
-                      className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                      className="input"
                       placeholder="Age"
                       min="0"
                     />
                   </div>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     Assigned Student
                   </label>
                   <input
                     type="text"
                     value={addPatientStudent?.name || ''}
-                    className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white bg-gray-100 dark:bg-gray-700 cursor-not-allowed"
+                    className="input"
                     disabled
                   />
                 </div>
@@ -4023,7 +3189,7 @@ export function StudentsPage() {
                         <select
                           value={tt.treatment_id}
                           onChange={e => setAddPatientTreatments(tts => tts.map((t, i) => i === idx ? { ...t, treatment_id: e.target.value } : t))}
-                          className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                          className="input"
                         >
                           <option value="">Select treatment</option>
                           {treatments.map(t => (
@@ -4056,7 +3222,7 @@ export function StudentsPage() {
                         <select
                           value={tt.tooth_class_id}
                           onChange={e => setAddPatientTreatments(tts => tts.map((t, i) => i === idx ? { ...t, tooth_class_id: e.target.value } : t))}
-                          className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                          className="input"
                         >
                           <option value="">Select tooth class</option>
                           {toothClasses.map(tc => (
@@ -4078,20 +3244,20 @@ export function StudentsPage() {
                   <button
                     type="button"
                     onClick={() => setAddPatientTreatments(tts => [...tts, { treatment_id: '', tooth_number: '', tooth_class_id: '' }])}
-                    className="flex items-center justify-center px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors duration-200"
+                    className="btn btn-primary flex justify-center"
                   >
-                    <Plus className="h-5 w-5 mr-2" />
+                    <Plus className="h-5 w-5 me-2" />
                     Add Treatment
                   </button>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                  <label className="label">
                     Payment <span className="text-red-500">*</span>
                   </label>
                   <select
-                    value={addPatientForm.payment}
+                    value={addPatientForm.payment || ''}
                     onChange={(e) => setAddPatientForm({ ...addPatientForm, payment: e.target.value as 'free' | 'economical' | 'unknown' })}
-                    className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-colors duration-200"
+                    className="input"
                     required
                   >
                     <option value="free">Free</option>
@@ -4102,9 +3268,9 @@ export function StudentsPage() {
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    className="flex items-center justify-center px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors duration-200"
+                    className="btn btn-primary flex justify-center"
                   >
-                    <Plus className="h-5 w-5 mr-2" />
+                    <Plus className="h-4 w-4" />
                     Add Patient
                   </button>
                 </div>
@@ -4114,320 +3280,183 @@ export function StudentsPage() {
         </div>
       )}
 
-      {/* MOBILE CARD LIST VIEW */}
-      {isMobile && (
-        <div className="sm:hidden" ref={mobileCardListRef}>
-          {paginatedMobileStudents.length === 0 && !loading ? (
-            <div className="text-center py-8 text-gray-500">No students found</div>
-          ) : (
-            paginatedMobileStudents.map((student) => (
-              <StudentCard
-                key={student.id}
-                student={student}
-                workingDays={workingDays}
-                classYears={classYears}
-                handleEdit={handleEdit}
-                handleDelete={handleDelete}
-                openInfoModal={openInfoModal}
-                openAddPatientModal={openAddPatientModal}
-                openNotesModal={openNotesModal}
-                hasNotes={studentsWithNotes.has(student.id)}
-              />
-            ))
-
-          )}
-          {/* Pagination Controls for Mobile */}
-          {mobileTotalPages > 1 && (
-            <div className="flex flex-col gap-4 items-center justify-between px-4 py-5 bg-gray-50 dark:bg-gray-900 border-t border-gray-200 dark:border-gray-700 mt-4 rounded-lg shadow-sm">
-              <div className="flex items-center gap-4 w-full justify-center">
-                <button
-                  onClick={() => setMobileCurrentPage(p => Math.max(1, p - 1))}
-                  disabled={mobileCurrentPage === 1}
-                  className="px-5 py-2 rounded-lg bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-600 disabled:opacity-50 text-base font-medium"
-                >
-                  Previous
-                </button>
-                <span className="text-base text-gray-700 dark:text-gray-300 font-semibold">
-                  Page {mobileCurrentPage} of {mobileTotalPages}
-                </span>
-                <button
-                  onClick={() => setMobileCurrentPage(p => Math.min(mobileTotalPages, p + 1))}
-                  disabled={mobileCurrentPage === mobileTotalPages}
-                  className="px-5 py-2 rounded-lg bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-600 disabled:opacity-50 text-base font-medium"
-                >
-                  Next
-                </button>
-              </div>
-              <div className="flex items-center gap-3 w-full justify-center">
-                <span className="text-base text-gray-700 dark:text-gray-300 font-medium">Cards per page:</span>
-                <select
-                  value={mobileRowsPerPage}
-                  onChange={e => setMobileRowsPerPage(Number(e.target.value))}
-                  className="rounded-lg border-gray-300 text-base dark:bg-gray-700 dark:text-white"
-                >
-                  {[3, 5, 10, 20].map(size => (
-                    <option key={size} value={size}>{size}</option>
-                  ))}
-                </select>
-              </div>
+      {/* Card list (phones and tablets) */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:hidden">
+        {loading ? (
+          Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="card space-y-3 p-4">
+              <div className="skeleton h-4 w-2/3" />
+              <div className="skeleton h-3 w-1/2" />
             </div>
-          )}
-        </div>
-      )}
-
-      {/* Mobile Filter FAB */}
-      {isMobile && (
-        <div className="fixed bottom-6 right-6 z-40">
-          <button
-            onClick={() => setIsMobileFilterModalOpen(true)}
-            className="p-4 bg-indigo-600 text-white rounded-full shadow-lg hover:bg-indigo-700 transition-colors duration-200"
-            aria-label="Open filters"
-          >
-            <Filter className="h-6 w-6" />
-          </button>
-        </div>
-      )}
-
-      {/* Mobile Filter Modal */}
-      {isMobileFilterModalOpen && (
-        <div className="fixed inset-0 z-50 overflow-y-auto">
-          <div className="flex items-center justify-center min-h-screen pt-4 px-4 pb-20 text-center sm:block sm:p-0">
-            <div
-              className="fixed inset-0 transition-opacity"
-              aria-hidden="true"
-              onClick={() => setIsMobileFilterModalOpen(false)}
-            >
-              <div className="absolute inset-0 bg-gray-500 opacity-75"></div>
-            </div>
-
-            <span className="hidden sm:inline-block sm:align-middle sm:h-screen" aria-hidden="true">&#8203;</span>
-
-            <div className="inline-block align-bottom bg-white dark:bg-gray-800 rounded-lg text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-lg sm:w-full">
-              <div className="bg-white dark:bg-gray-800 px-4 pt-5 pb-4 sm:p-6 sm:pb-4">
-                <div className="sm:flex sm:items-start">
-                  <div className="w-full">
-                    <div className="flex justify-between items-center mb-4">
-                      <h3 className="text-lg leading-6 font-medium text-gray-900 dark:text-white">
-                        Filters
-                      </h3>
-                      <button
-                        type="button"
-                        className="bg-white dark:bg-gray-800 rounded-md text-gray-400 hover:text-gray-500"
-                        onClick={() => setIsMobileFilterModalOpen(false)}
-                      >
-                        <span className="sr-only">Close</span>
-                        <X className="h-6 w-6" />
-                      </button>
-                    </div>
-
-                    <div className="space-y-4">
-                      {/* Registration Status Filter */}
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          Registration Status
-                        </label>
-                        <select
-                          value={registrationFilter}
-                          onChange={(e) => setRegistrationFilter(e.target.value as 'all' | 'registered' | 'unregistered' | 'pending' | 'recently_unregistered')}
-                          className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                        >
-                          <option value="all">All Statuses</option>
-                          <option value="registered">Registered</option>
-                          <option value="unregistered">Unregistered</option>
-                          <option value="recently_unregistered">Recently Unregistered</option>
-                          <option value="pending">Pending</option>
-                        </select>
-                      </div>
-
-                      {/* Registration End Date Filter */}
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          Registration End Date
-                        </label>
-                        <select
-                          value={registrationEndDateFilter}
-                          onChange={(e) => setRegistrationEndDateFilter(e.target.value)}
-                          className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                        >
-                          <option value="all">All Dates</option>
-                          {/* Populate with unique registration end dates */}
-                          {uniqueRegistrationEndDates.map(date => (
-                            <option key={date} value={date}>{date}</option>
-                          ))}
-                          {/* Keep other date range options */}
-                          <option value="expired">Expired</option>
-                          <option value="this_week">Expiring This Week</option>
-                          <option value="this_month">Expiring This Month</option>
-                          <option value="next_month">Expiring Next Month</option>
-                          <option value="future">Future Dates</option>
-                        </select>
-                      </div>
-
-                      {/* Working Days Filter */}
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          Working Days
-                        </label>
-                        <select
-                          value={workingDaysFilter}
-                          onChange={(e) => setWorkingDaysFilter(e.target.value)}
-                          className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                        >
-                          <option value="all">All Working Days</option>
-                          {workingDays.map((wd) => (
-                            <option key={wd.id} value={wd.id}>
-                              {wd.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {/* Class Year Filter */}
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          Class Year
-                        </label>
-                        <select
-                          value={selectedClassYearFilter}
-                          onChange={(e) => {
-                            setSelectedClassYearFilter(e.target.value);
-                            localStorage.setItem('studentClassYearFilter', e.target.value);
-                          }}
-                          className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                        >
-                          <option value="all">All Class Years</option>
-                          {classYears.map((year) => (
-                            <option key={year.id} value={year.id}>
-                              {year.year_range}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {/* University Type Filter */}
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          University Type
-                        </label>
-                        <select
-                          value={universityTypeFilter}
-                          onChange={(e) => setUniversityTypeFilter(e.target.value)}
-                          className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                        >
-                          <option value="all">All Types</option>
-                          <option value="حكومي">حكومي</option>
-                          <option value="خاص">خاص</option>
-                          <option value="اخري">أخرى</option>
-                        </select>
-                      </div>
-
-                      {/* University Filter Dropdown */}
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">University</label>
-                        <select
-                          value={universityFilter}
-                          onChange={e => setUniversityFilter(e.target.value)}
-                          className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                        >
-                          <option value="all">All Universities</option>
-                          {Array.from(new Set(students.map(s => s.university).filter(Boolean))).map((uni, idx) => (
-                            <option key={idx} value={uni}>{uni}</option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {/* City Filter Dropdown */}
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">City</label>
-                        <select
-                          value={cityFilter}
-                          onChange={e => setCityFilter(e.target.value)}
-                          className="w-full p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                        >
-                          <option value="all">All Cities</option>
-                          {Array.from(new Set(students.map(s => s.city).filter(Boolean))).map((city, idx) => (
-                            <option key={idx} value={city}>{city}</option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {/* Patients Count Filter */}
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                          Patients in Progress
-                        </label>
-                        <div className="flex gap-2">
-                          <select
-                            value={patientsInProgressFilter.operator || ''}
-                            onChange={(e) => setPatientsInProgressFilter({
-                              ...patientsInProgressFilter,
-                              operator: e.target.value as 'gt' | 'lt' | 'eq' | ''
-                            })}
-                            className="w-1/3 p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                          >
-                            <option value="">-</option>
-                            <option value="gt">&gt;</option>
-                            <option value="lt">&lt;</option>
-                            <option value="eq">=</option>
-                          </select>
-                          <input
-                            type="number"
-                            value={patientsInProgressFilter.value || ''}
-                            onChange={(e) => setPatientsInProgressFilter({
-                              ...patientsInProgressFilter,
-                              value: e.target.value ? parseInt(e.target.value) : undefined
-                            })}
-                            placeholder="Count"
-                            className="flex-1 p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-                            min="0"
-                          />
-                        </div>
-                      </div>
+          ))
+        ) : paginatedStudents.length === 0 ? (
+          <div className="card sm:col-span-2">
+            <EmptyState
+              icon={<GraduationCap className="h-5 w-5" />}
+              title={students.length === 0 ? tr('No students yet', 'لا يوجد طلاب بعد') : t('No results')}
+              action={activeFilters.length > 0 ? <button className="btn btn-secondary" onClick={resetAllFilters}>{t('Clear filters')}</button> : undefined}
+            />
+          </div>
+        ) : (
+          paginatedStudents.map((student) => {
+            const absence = studentAbsenceStats[student.id]?.totalWeight || 0;
+            return (
+              <div key={student.id} className="card flex flex-col p-4">
+                <div className="flex flex-1 items-start gap-3">
+                  <Avatar name={student.name} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold text-gray-900 dark:text-white">{student.name}</p>
+                    <p className="truncate text-xs text-gray-500 dark:text-gray-400">
+                      {[student.university, student.city, (student as StudentWithDetails).working_days?.name].filter(Boolean).join(' · ')}
+                    </p>
+                    {student.mobile && <div className="mt-1 text-sm text-gray-600 dark:text-gray-300">{renderStudentCell(student, 'mobile')}</div>}
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      <RegistrationBadge status={student.registration_status} />
+                      {student.registration_status === 'registered' && (
+                        <CapacityPill used={student.patients_in_progress || 0} limit={(student as StudentWithDetails).effective_limit || 2} />
+                      )}
+                      {absence > 0 && (
+                        <button onClick={() => openAbsenceModal(student)} className="badge badge-danger">
+                          <CalendarX className="h-3 w-3" />
+                          {isAr ? `${absence} يوم غياب` : `${absence} absent`}
+                        </button>
+                      )}
+                      {student.registration_end_date && student.registration_status === 'registered' && (
+                        <span className="text-xs text-gray-500 dark:text-gray-400">
+                          {tr('Ends', 'ينتهي')} {formatDay(student.registration_end_date, language)}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
+                <div className="mt-3 flex items-center justify-end border-t border-gray-100 pt-2 dark:border-gray-800">
+                  <div className="flex items-center">
+                    <button onClick={() => openAbsenceModal(student)} className="icon-btn h-8 w-8" title={t('absenceReport')} aria-label={t('absenceReport')}>
+                      <CalendarX className="h-4 w-4" />
+                    </button>
+                    <StudentRowActions student={student} />
+                  </div>
+                </div>
               </div>
-
-              <div className="bg-gray-50 dark:bg-gray-800 px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse">
-                <button
-                  type="button"
-                  className="w-full inline-flex justify-center rounded-md border border-transparent shadow-sm px-4 py-2 bg-indigo-600 text-base font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 sm:ml-3 sm:w-auto sm:text-sm"
-                  onClick={() => {
-                    setIsMobileFilterModalOpen(false);
-                    setMobileCurrentPage(1);
-                  }}
-                >
-                  Apply Filters
-                </button>
-                <button
-                  type="button"
-                  className="mt-3 w-full inline-flex justify-center rounded-md border border-gray-300 shadow-sm px-4 py-2 bg-white dark:bg-gray-700 text-base font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 sm:mt-0 sm:ml-3 sm:w-auto sm:text-sm"
-                  onClick={() => {
-                    // Remove status filter reset
-                    setRegistrationFilter('all');
-                    setWorkingDaysFilter('all');
-                    setUniversityFilter('all');
-                    setCityFilter('all');
-                    setUniversityTypeFilter('all');
-                    setMobileCurrentPage(1);
-                  }}
-                >
-                  Reset
-                </button>
-              </div>
-            </div>
+            );
+          })
+        )}
+        {!loading && sortedStudents.length > 0 && (
+          <div className="card sm:col-span-2">
+            <Pagination page={currentPage} pageCount={totalPages} onPage={setCurrentPage} pageSize={rowsPerPage} onPageSize={setRowsPerPage} total={sortedStudents.length} />
           </div>
+        )}
+      </div>
+
+      {/* Filters (all screen sizes) */}
+      <Modal
+        open={isMobileFilterModalOpen}
+        onClose={() => setIsMobileFilterModalOpen(false)}
+        title={t('Filters')}
+        icon={<SlidersHorizontal className="h-[18px] w-[18px]" />}
+        size="lg"
+        footer={
+          <>
+            <button className="btn btn-ghost sm:me-auto" onClick={resetAllFilters}>
+              {t('Clear all')}
+            </button>
+            <button className="btn btn-primary" onClick={() => setIsMobileFilterModalOpen(false)}>
+              {isAr ? `عرض ${sortedStudents.length} طالب` : `Show ${sortedStudents.length} students`}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-5">
+          <Field label={tr('Registration', 'التسجيل')}>
+            <Segmented
+              className="w-full"
+              value={registrationFilter}
+              onChange={(v) => setRegistrationFilter(v)}
+              options={[
+                { value: 'all', label: t('All') },
+                { value: 'registered', label: t('registered') },
+                { value: 'pending', label: t('pending') },
+                { value: 'unregistered', label: t('unregistered') },
+                { value: 'recently_unregistered', label: tr('Recently', 'مؤخراً') },
+              ]}
+            />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label={tr('Class year', 'السنة الدراسية')}>
+              <select className="input" value={selectedClassYearFilter} onChange={(e) => setSelectedClassYearFilter(e.target.value)}>
+                <option value="all">{t('All')}</option>
+                {classYears.map((y) => <option key={y.id} value={y.id}>{y.year_range}</option>)}
+              </select>
+            </Field>
+            <Field label={tr('Working days', 'أيام العمل')}>
+              <select className="input" value={workingDaysFilter} onChange={(e) => setWorkingDaysFilter(e.target.value)}>
+                <option value="all">{t('All')}</option>
+                {workingDays.map((wd) => <option key={wd.id} value={wd.id}>{wd.name}</option>)}
+              </select>
+            </Field>
+            <Field label={t('university')}>
+              <select className="input" value={universityFilter} onChange={(e) => setUniversityFilter(e.target.value)}>
+                <option value="all">{t('All')}</option>
+                {uniqueUniversities.map((u) => <option key={u} value={u}>{u}</option>)}
+              </select>
+            </Field>
+            <Field label={tr('University type', 'نوع الجامعة')}>
+              <select className="input" value={universityTypeFilter} onChange={(e) => setUniversityTypeFilter(e.target.value)}>
+                <option value="all">{t('All')}</option>
+                <option value="حكومي">حكومي</option>
+                <option value="خاص">خاص</option>
+                <option value="اخري">أخرى</option>
+              </select>
+            </Field>
+            <Field label={t('city')}>
+              <select className="input" value={cityFilter} onChange={(e) => setCityFilter(e.target.value)}>
+                <option value="all">{t('All')}</option>
+                {uniqueCities.map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </Field>
+            <Field label={tr('Registration end date', 'تاريخ انتهاء التسجيل')}>
+              <select className="input" value={registrationEndDateFilter} onChange={(e) => setRegistrationEndDateFilter(e.target.value)}>
+                <option value="all">{t('All')}</option>
+                {['expired', 'this_week', 'this_month', 'next_month', 'future'].map((v) => <option key={v} value={v}>{endDateFilterLabel(v)}</option>)}
+                {uniqueRegistrationEndDates.length > 0 && (
+                  <optgroup label={tr('Exact date', 'تاريخ محدد')}>
+                    {uniqueRegistrationEndDates.map((d) => <option key={d} value={d}>{d}</option>)}
+                  </optgroup>
+                )}
+              </select>
+            </Field>
+          </div>
+          <Field label={tr('Patients in progress', 'المرضى قيد العلاج')}>
+            <div className="flex gap-2">
+              <select
+                className="input w-28"
+                value={patientsInProgressFilter.operator || ''}
+                onChange={(e) => setPatientsInProgressFilter({ ...patientsInProgressFilter, operator: e.target.value as 'gt' | 'lt' | 'eq' | '' })}
+              >
+                <option value="">—</option>
+                <option value="gt">{tr('More than', 'أكثر من')}</option>
+                <option value="lt">{tr('Less than', 'أقل من')}</option>
+                <option value="eq">{tr('Exactly', 'يساوي')}</option>
+              </select>
+              <input
+                type="number"
+                min="0"
+                className="input flex-1"
+                value={patientsInProgressFilter.value ?? ''}
+                onChange={(e) => setPatientsInProgressFilter({ ...patientsInProgressFilter, value: e.target.value === '' ? undefined : parseInt(e.target.value) })}
+                placeholder="0"
+              />
+            </div>
+          </Field>
         </div>
-      )}
-
-
+      </Modal>
 
       {/* Student Notes Modal */}
 
 
       {isNotesModalOpen && notesStudent && (
-        <div className="fixed inset-0 z-50 overflow-auto bg-black bg-opacity-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-2xl w-full p-6">
+        <div className="modal-overlay">
+          <div className="card max-w-2xl w-full p-6">
             <div className="flex justify-between items-center mb-4 border-b border-gray-200 dark:border-gray-700 pb-3">
               <div className="flex items-center gap-2">
                 <FileText className="h-6 w-6 text-amber-500" />
@@ -4451,7 +3480,7 @@ export function StudentsPage() {
 
             {/* Add new note section */}
             <div className="mb-6">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+              <label className="label">
                 {t('addNote')}
               </label>
               <div className="flex flex-col gap-2">
@@ -4460,13 +3489,13 @@ export function StudentsPage() {
                   onChange={(e) => setNewNoteContent(e.target.value)}
                   placeholder={t('writeNote')}
                   rows={3}
-                  className="w-full p-3 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                  className="input"
                 />
                 <div className="flex justify-end">
                   <button
                     onClick={handleAddNote}
                     disabled={!newNoteContent.trim()}
-                    className="px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-md hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    className="btn btn-primary"
                   >
                     {t('addNote')}
                   </button>
@@ -4475,7 +3504,7 @@ export function StudentsPage() {
             </div>
 
             {/* Notes List */}
-            <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
+            <div className="space-y-3 max-h-72 overflow-y-auto pe-1">
               {notesLoading ? (
                 <div className="text-center py-6 text-gray-500 dark:text-gray-400">
                   {t('loadingNotes')}
@@ -4495,19 +3524,19 @@ export function StudentsPage() {
                         <textarea
                           value={editingContent}
                           onChange={(e) => setEditingContent(e.target.value)}
-                          className="w-full p-2 border rounded-md dark:bg-gray-800 dark:border-gray-600 dark:text-white text-sm"
+                          className="input"
                           rows={3}
                         />
                         <div className="flex justify-end gap-2">
                           <button
                             onClick={() => handleSaveEditNote(note.id)}
-                            className="px-3 py-1 bg-green-600 text-white text-xs font-semibold rounded hover:bg-green-700"
+                            className="btn btn-success btn-sm"
                           >
                             Save
                           </button>
                           <button
                             onClick={handleCancelEditNote}
-                            className="px-3 py-1 bg-gray-300 text-gray-700 dark:bg-gray-600 dark:text-gray-200 text-xs font-semibold rounded hover:bg-gray-400"
+                            className="btn btn-secondary btn-sm"
                           >
                             Cancel
                           </button>
@@ -4521,7 +3550,7 @@ export function StudentsPage() {
                             <span className="mx-1">•</span>
                             <span>{new Date(note.created_at).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })}</span>
                             {note.edited_at && (
-                              <span className="ml-1 text-amber-600 dark:text-amber-400">(edited)</span>
+                              <span className="ms-1 text-amber-600 dark:text-amber-400">(edited)</span>
                             )}
                           </div>
                           <div className="flex items-center gap-1">
@@ -4554,7 +3583,7 @@ export function StudentsPage() {
             <div className="mt-6 pt-3 border-t border-gray-200 dark:border-gray-700 flex justify-end">
               <button
                 onClick={closeNotesModal}
-                className="px-4 py-2 bg-gray-200 dark:bg-gray-700 text-gray-800 dark:text-gray-200 text-sm font-medium rounded-md hover:bg-gray-300 dark:hover:bg-gray-600 transition-colors"
+                className="btn btn-secondary"
               >
                 Close
               </button>
@@ -4565,8 +3594,8 @@ export function StudentsPage() {
 
       {/* Student Absence Report & Management Modal */}
       {isAbsenceModalOpen && absenceStudent && (
-        <div className="fixed inset-0 z-50 overflow-auto bg-black bg-opacity-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xl max-w-2xl w-full p-6 relative">
+        <div className="modal-overlay">
+          <div className="card max-w-2xl w-full p-6 relative">
             {/* Header */}
             <div className="flex justify-between items-center mb-4 border-b border-gray-200 dark:border-gray-700 pb-3">
               <div className="flex items-center gap-2">
@@ -4652,7 +3681,7 @@ export function StudentsPage() {
                         required
                         value={newAbsenceDate}
                         onChange={(e) => setNewAbsenceDate(e.target.value)}
-                        className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white text-sm focus:ring-2 focus:ring-rose-500"
+                        className="input"
                       />
                     </div>
 
@@ -4663,7 +3692,7 @@ export function StudentsPage() {
                       <select
                         value={newAbsenceWeight}
                         onChange={(e) => setNewAbsenceWeight(parseFloat(e.target.value))}
-                        className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white text-sm focus:ring-2 focus:ring-rose-500"
+                        className="input"
                       >
                         <option value={1.0}>1 Day (1.0)</option>
                         <option value={1.5}>1.5 Days (1.5)</option>
@@ -4683,14 +3712,14 @@ export function StudentsPage() {
                       placeholder={t('absenceReasonPlaceholder')}
                       value={newAbsenceReason}
                       onChange={(e) => setNewAbsenceReason(e.target.value)}
-                      className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white text-sm focus:ring-2 focus:ring-rose-500"
+                      className="input"
                     />
                   </div>
 
                   <div className="flex justify-end pt-1">
                     <button
                       type="submit"
-                      className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-lg shadow transition-colors"
+                      className="btn btn-danger btn-sm"
                     >
                       {t('recordAbsence')}
                     </button>
@@ -4728,7 +3757,7 @@ export function StudentsPage() {
                             newRows[index].month = e.target.value;
                             setBulkRows(newRows);
                           }}
-                          className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-700 dark:text-white text-xs"
+                          className="input text-xs h-8"
                         />
                       </div>
 
@@ -4747,7 +3776,7 @@ export function StudentsPage() {
                             newRows[index].daysCount = parseFloat(e.target.value) || 0;
                             setBulkRows(newRows);
                           }}
-                          className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-700 dark:text-white text-xs"
+                          className="input text-xs h-8"
                         />
                       </div>
 
@@ -4764,7 +3793,7 @@ export function StudentsPage() {
                             newRows[index].reason = e.target.value;
                             setBulkRows(newRows);
                           }}
-                          className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-700 dark:text-white text-xs"
+                          className="input text-xs h-8"
                         />
                       </div>
 
@@ -4799,7 +3828,7 @@ export function StudentsPage() {
                   <button
                     type="submit"
                     disabled={isSubmittingBulk}
-                    className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold rounded-lg shadow transition-colors"
+                    className="btn btn-danger btn-sm"
                   >
                     {isSubmittingBulk ? t('loading') : t('recordBulkAbsences')}
                   </button>
@@ -4827,7 +3856,7 @@ export function StudentsPage() {
                         required
                         value={newExcuseAbsenceDate}
                         onChange={(e) => setNewExcuseAbsenceDate(e.target.value)}
-                        className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white text-sm focus:ring-2 focus:ring-amber-500"
+                        className="input"
                       />
                     </div>
 
@@ -4840,7 +3869,7 @@ export function StudentsPage() {
                         required
                         value={newExcuseReportedDate}
                         onChange={(e) => setNewExcuseReportedDate(e.target.value)}
-                        className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white text-sm focus:ring-2 focus:ring-amber-500"
+                        className="input"
                       />
                     </div>
 
@@ -4851,7 +3880,7 @@ export function StudentsPage() {
                       <select
                         value={newExcuseStatus}
                         onChange={(e) => setNewExcuseStatus(e.target.value as any)}
-                        className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white text-sm focus:ring-2 focus:ring-amber-500"
+                        className="input"
                       >
                         <option value="pending">{t('excusePending')}</option>
                         <option value="approved">{t('excuseApproved')}</option>
@@ -4870,7 +3899,7 @@ export function StudentsPage() {
                       placeholder={t('excuseDetailsPlaceholder')}
                       value={newExcuseText}
                       onChange={(e) => setNewExcuseText(e.target.value)}
-                      className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white text-sm focus:ring-2 focus:ring-amber-500"
+                      className="input"
                     />
                   </div>
 
@@ -4890,7 +3919,7 @@ export function StudentsPage() {
                     {t('excusesTitle')}
                   </h3>
 
-                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  <div className="space-y-2 max-h-56 overflow-y-auto pe-1">
                     {excuseLoading ? (
                       <div className="text-center py-6 text-gray-500 dark:text-gray-400 text-sm">
                         {t('loading')}
@@ -4986,7 +4015,7 @@ export function StudentsPage() {
                   Absence Log
                 </h3>
 
-                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-60 overflow-y-auto pe-1">
                   {absenceLoading ? (
                     <div className="text-center py-6 text-gray-500 dark:text-gray-400 text-sm">
                       {t('loading')}
@@ -5034,7 +4063,7 @@ export function StudentsPage() {
             <div className="mt-6 pt-3 border-t border-gray-200 dark:border-gray-700 flex justify-end">
               <button
                 onClick={closeAbsenceModal}
-                className="px-4 py-2 bg-gray-200 dark:bg-gray-700 text-gray-800 dark:text-gray-200 text-sm font-medium rounded-xl hover:bg-gray-300 dark:hover:bg-gray-600 transition-colors"
+                className="btn btn-secondary"
               >
                 Close
               </button>
@@ -5051,30 +4080,4 @@ export function StudentsPage() {
       />
     </div>
   );
-}
-
-// Add effective_limit to Student type for temporary demonstration
-declare module "../types" {
-  export type Student = {
-    id: string;
-    created_at: string;
-    name: string;
-    mobile: string;
-    city: string | null;
-    university: string | null;
-    university_type: "حكومي" | "خاص" | "اخري";
-    working_days_id: string | null;
-    class_year_id: string | null;
-    organization_id: string;
-    registration_status: "pending" | "registered" | "unregistered";
-    registration_start_date: string | null;
-    registration_end_date: string | null;
-    // patients_in_progress: number; // Assuming this already exists based on usage
-    // patients_completed: number; // Assuming this already exists based on usage
-    effective_limit: number; // Temporary field for demonstration
-  };
-
-  export type StudentWithDetails = Student & {
-    working_days?: { name: string; days: string[] } | null;
-  };
 }

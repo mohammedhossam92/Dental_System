@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Clock, Calendar, FileText, CheckCircle2, Loader2, AlertTriangle, Building, Briefcase, ChevronRight } from 'lucide-react';
+import { X, Clock, Loader2, Building, Briefcase } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import type { DoctorEmploymentHistory, EmploymentStatusType } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
@@ -229,8 +229,8 @@ export function EmploymentHistoryModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-      <div className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92dvh] sm:max-h-[92vh] flex flex-col overflow-hidden border border-gray-100 dark:border-gray-700 animate-in fade-in zoom-in-95 duration-200">
+    <div className="modal-overlay">
+      <div className="card sm:rounded-2xl w-full max-w-2xl max-h-[92dvh] sm:max-h-[92vh] flex flex-col overflow-hidden border-gray-100 animate-in fade-in zoom-in-95">
         {/* Header */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-b border-gray-200 dark:border-gray-700 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-gray-800 dark:to-gray-800 shrink-0">
           <div className="flex items-center space-x-2.5 rtl:space-x-reverse">
@@ -260,7 +260,7 @@ export function EmploymentHistoryModal({
             <select
               value={statusType}
               onChange={(e) => setStatusType(e.target.value as EmploymentStatusType)}
-              className="w-full px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
+              className="input text-xs h-8"
             >
               {STATUS_OPTIONS.map((opt) => (
                 <option key={opt} value={opt}>
@@ -328,7 +328,7 @@ export function EmploymentHistoryModal({
                       ? (language === 'ar' ? 'الجهة الأصلية للطبيب (مثال: مستشفى المنصورة العام)' : 'Original facility name')
                       : (language === 'ar' ? 'الجهة المنتدب إليها (مثال: مستشفى الطوارئ الجامعي)' : 'Target facility name')
                   }
-                  className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-xs text-gray-900 dark:text-white"
+                  className="input text-xs h-8"
                 />
               </div>
             </div>
@@ -345,7 +345,7 @@ export function EmploymentHistoryModal({
                 value={customStatus}
                 onChange={(e) => setCustomStatus(e.target.value)}
                 placeholder={language === 'ar' ? 'مثال: منتدب جزئي / منحة دراسية' : 'e.g. Partial secondment'}
-                className="w-full px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-blue-500"
+                className="input text-xs h-8"
               />
             </div>
           )}
@@ -389,7 +389,7 @@ export function EmploymentHistoryModal({
                           : 'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600 hover:bg-purple-50'
                       }`}
                     >
-                      <Building className="w-3.5 h-3.5 mr-1 rtl:mr-0 rtl:ml-1" />
+                      <Building className="w-3.5 h-3.5 me-1" />
                       <span>{t('insideDepartment')}</span>
                     </button>
 
@@ -402,7 +402,7 @@ export function EmploymentHistoryModal({
                           : 'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600 hover:bg-purple-50'
                       }`}
                     >
-                      <Briefcase className="w-3.5 h-3.5 mr-1 rtl:mr-0 rtl:ml-1" />
+                      <Briefcase className="w-3.5 h-3.5 me-1" />
                       <span>{t('outsideDepartment')}</span>
                     </button>
                   </div>
@@ -416,7 +416,7 @@ export function EmploymentHistoryModal({
                   <select
                     value={administrativeRole}
                     onChange={(e) => setAdministrativeRole(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-xs text-gray-900 dark:text-white focus:ring-2 focus:ring-purple-500"
+                    className="input text-xs h-8"
                   >
                     {STANDARD_ADMIN_ROLES.map((role) => (
                       <option key={role} value={role}>
@@ -501,7 +501,7 @@ export function EmploymentHistoryModal({
 
           {/* Notes */}
           <div>
-            <label className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+            <label className="label">
               {t('notes')}
             </label>
             <textarea
@@ -509,7 +509,7 @@ export function EmploymentHistoryModal({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder={language === 'ar' ? 'ملاحظات حول هذه الفترة والتكليف...' : 'Notes...'}
-              className="w-full px-3.5 py-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-blue-500"
+              className="input text-xs"
             />
           </div>
 
@@ -525,7 +525,7 @@ export function EmploymentHistoryModal({
             <button
               type="submit"
               disabled={loading}
-              className="px-5 sm:px-6 py-2 sm:py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold flex items-center space-x-1.5 sm:space-x-2 rtl:space-x-reverse shadow-lg shadow-blue-600/30 transition-all disabled:opacity-50"
+              className="btn btn-primary btn-sm flex"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>{historyRecord ? t('saveChanges') : t('save')}</span>

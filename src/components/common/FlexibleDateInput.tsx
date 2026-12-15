@@ -332,7 +332,7 @@ export function FlexibleDateInput({
       ) : (
         /* Full Date Input Mode */
         <div className="relative animate-in fade-in duration-150">
-          <Calendar className="absolute right-3 rtl:right-3 rtl:left-auto left-auto top-2.5 w-4 h-4 text-gray-400 pointer-events-none" />
+          <Calendar className="absolute end-3 start-auto top-2.5 w-4 h-4 text-gray-400 pointer-events-none" />
           <input
             type="date"
             required={required}

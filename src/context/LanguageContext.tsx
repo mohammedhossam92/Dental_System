@@ -1,11 +1,17 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { translations, Language } from '../utils/translations';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import type { Language } from '../utils/translations';
+import { translate } from '../utils/i18n';
 
 type LanguageContextType = {
   language: Language;
   setLanguage: (lang: Language) => void;
+  /** Translate a key or an English sentence. */
   t: (key: string) => string;
+  /** Inline pair for one-off copy: tr('Save', 'حفظ'). */
+  tr: (en: string, ar: string) => string;
   isRtl: boolean;
+  /** Locale string for Intl / toLocale* calls. */
+  locale: string;
 };
 
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
@@ -13,29 +19,24 @@ const LanguageContext = createContext<LanguageContextType | undefined>(undefined
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const [language, setLanguage] = useState<Language>(() => {
     const saved = localStorage.getItem('language');
-    return (saved === 'ar' || saved === 'en') ? saved : 'en';
+    return saved === 'ar' || saved === 'en' ? saved : 'en';
   });
 
   useEffect(() => {
     localStorage.setItem('language', language);
-    const dir = language === 'ar' ? 'rtl' : 'ltr';
-    document.documentElement.dir = dir;
+    document.documentElement.dir = language === 'ar' ? 'rtl' : 'ltr';
     document.documentElement.lang = language;
   }, [language]);
 
-  const t = (key: string): string => {
-    const langDict = translations[language] as Record<string, string>;
-    const defaultDict = translations['en'] as Record<string, string>;
-    return langDict[key] || defaultDict[key] || key;
-  };
+  const t = useCallback((key: string) => translate(key, language), [language]);
+  const tr = useCallback((en: string, ar: string) => (language === 'ar' ? ar : en), [language]);
 
-  const isRtl = language === 'ar';
-
-  return (
-    <LanguageContext.Provider value={{ language, setLanguage, t, isRtl }}>
-      {children}
-    </LanguageContext.Provider>
+  const value = useMemo(
+    () => ({ language, setLanguage, t, tr, isRtl: language === 'ar', locale: language === 'ar' ? 'ar-EG' : 'en-GB' }),
+    [language, t, tr]
   );
+
+  return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
 }
 
 export function useLanguage() {

@@ -169,7 +169,7 @@ export function AutocompleteInput({
               setIsOpen(!isOpen);
               inputRef.current?.focus();
             }}
-            className="absolute left-3 rtl:left-3 rtl:right-auto top-3 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors"
+            className="absolute start-3 top-3 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors"
             tabIndex={-1}
           >
             <ChevronDown className={`w-4 h-4 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
@@ -178,7 +178,7 @@ export function AutocompleteInput({
 
         {/* Floating Suggestions Dropdown */}
         {isOpen && filteredOptions.length > 0 && (
-          <div className="absolute z-50 left-0 right-0 mt-1 bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-200 dark:border-gray-700 overflow-hidden max-h-56 overflow-y-auto animate-in fade-in slide-in-from-top-1 duration-150">
+          <div className="card absolute z-50 start-0 end-0 mt-1 overflow-hidden max-h-56 overflow-y-auto animate-in fade-in slide-in-from-top-1">
             <div className="px-3 py-1.5 bg-gray-50 dark:bg-gray-750 border-b border-gray-100 dark:border-gray-700 flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400 font-semibold">
               <span className="flex items-center gap-1">
                 <Sparkles className="w-3 h-3 text-indigo-500" />

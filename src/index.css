@@ -1,3 +1,225 @@
+@import '@fontsource/ibm-plex-sans-arabic/400.css';
+@import '@fontsource/ibm-plex-sans-arabic/500.css';
+@import '@fontsource/ibm-plex-sans-arabic/600.css';
+@import '@fontsource/ibm-plex-sans-arabic/700.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  html {
+    color-scheme: light;
+    -webkit-text-size-adjust: 100%;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-gray-50 text-gray-900 antialiased dark:bg-gray-950 dark:text-gray-100;
+  }
+  /* A dialog is open: keep the page behind it still. */
+  body:has(.modal-overlay) {
+    overflow: hidden;
+  }
+  :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    @apply outline-none ring-2 ring-brand-500 ring-offset-2 ring-offset-white dark:ring-offset-gray-900;
+  }
+  :where(input, select, textarea):focus-visible {
+    @apply ring-offset-0;
+  }
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+  /* Digits line up in tables, counters and phone numbers. */
+  table,
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: theme('colors.brand.600');
+  }
+}
+
+@layer components {
+  /* ---------- Surfaces ---------- */
+  .card {
+    @apply rounded-xl border border-gray-200 bg-white shadow-card dark:border-gray-800 dark:bg-gray-900;
+  }
+  .card-title {
+    @apply text-base font-semibold text-gray-900 dark:text-white;
+  }
+
+  /* ---------- Buttons ---------- */
+  .btn {
+    @apply inline-flex h-10 shrink-0 select-none items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 text-sm font-semibold transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-sm {
+    @apply h-8 gap-1.5 px-3 text-xs;
+  }
+  .btn-primary {
+    @apply bg-brand-600 text-white hover:bg-brand-700 active:bg-brand-800;
+  }
+  .btn-secondary {
+    @apply border border-gray-300 bg-white text-gray-700 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700;
+  }
+  .btn-ghost {
+    @apply text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-300 dark:hover:bg-gray-800 dark:hover:text-white;
+  }
+  .btn-danger {
+    @apply bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800;
+  }
+  .btn-danger-soft {
+    @apply border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:bg-transparent dark:text-rose-300 dark:hover:bg-rose-950/50;
+  }
+  .btn-success {
+    @apply bg-emerald-700 text-white hover:bg-emerald-800;
+  }
+  .icon-btn {
+    @apply relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white;
+  }
+  .icon-btn-danger {
+    @apply hover:bg-rose-50 hover:text-rose-700 dark:hover:bg-rose-950/50 dark:hover:text-rose-300;
+  }
+
+  /* ---------- Forms ---------- */
+  .label {
+    @apply mb-1.5 block text-sm font-medium text-gray-700 dark:text-gray-300;
+  }
+  .hint {
+    @apply mt-1 text-xs text-gray-500 dark:text-gray-400;
+  }
+  .input {
+    @apply block h-10 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm text-gray-900 transition-colors duration-150 placeholder:text-gray-400 hover:border-gray-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/25 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500 dark:border-gray-700 dark:bg-gray-800 dark:text-white dark:placeholder:text-gray-500 dark:hover:border-gray-600 dark:disabled:bg-gray-900 dark:disabled:text-gray-500;
+  }
+  textarea.input {
+    @apply h-auto min-h-[5rem] py-2.5 leading-relaxed;
+  }
+  select.input {
+    @apply cursor-pointer appearance-none bg-no-repeat pe-9;
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 20 20'%3e%3cpath stroke='%238d9ca8' stroke-linecap='round' stroke-linejoin='round' stroke-width='1.6' d='M6 8l4 4 4-4'/%3e%3c/svg%3e");
+    background-position: right 0.6rem center;
+    background-size: 1.25rem;
+  }
+  [dir='rtl'] select.input {
+    background-position: left 0.6rem center;
+  }
+
+  /* ---------- Badges ---------- */
+  .badge {
+    @apply inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold;
+  }
+  .badge-neutral {
+    @apply bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300;
+  }
+  .badge-info {
+    @apply bg-brand-100 text-brand-800 dark:bg-brand-900/60 dark:text-brand-200;
+  }
+  .badge-success {
+    @apply bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300;
+  }
+  .badge-warning {
+    @apply bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300;
+  }
+  .badge-danger {
+    @apply bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300;
+  }
+
+  /* ---------- Tables ---------- */
+  .data-table {
+    @apply w-full border-separate border-spacing-0 text-sm;
+  }
+  .data-table th {
+    @apply whitespace-nowrap border-b border-gray-200 bg-gray-50 px-4 py-2.5 text-start text-xs font-semibold text-gray-500 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-400;
+  }
+  .data-table td {
+    @apply whitespace-nowrap border-b border-gray-100 px-4 py-3 text-gray-600 dark:border-gray-800 dark:text-gray-300;
+  }
+  .data-table tbody tr:last-child td {
+    @apply border-b-0;
+  }
+  .data-table tbody tr {
+    @apply transition-colors duration-100 hover:bg-brand-50/50 dark:hover:bg-gray-800/50;
+  }
+  /* Row actions stay reachable however many columns are switched on. */
+  .data-table .col-sticky {
+    @apply sticky end-0 bg-white dark:bg-gray-900;
+    box-shadow: inset 1px 0 0 theme('colors.gray.100');
+  }
+  .data-table th.col-sticky {
+    @apply bg-gray-50 dark:bg-gray-900;
+  }
+  .dark .data-table .col-sticky {
+    box-shadow: inset 1px 0 0 theme('colors.gray.800');
+  }
+
+  /* ---------- Dialogs ---------- */
+  .modal-overlay {
+    @apply fixed inset-0 z-50 !m-0 flex animate-fade-in items-center justify-center overflow-y-auto bg-gray-950/55 p-4;
+  }
+  /* Dialog panels written inline in pages get the same finish as <Modal>. */
+  .modal-overlay > :not(.modal-panel) {
+    @apply my-auto animate-rise-in rounded-2xl border-0 shadow-pop dark:bg-gray-900;
+  }
+  .modal-panel {
+    @apply flex max-h-[92dvh] w-full animate-rise-in flex-col overflow-hidden rounded-t-2xl bg-white shadow-pop dark:bg-gray-900 sm:max-h-[88dvh] sm:rounded-2xl;
+  }
+
+  /* ---------- Menus ---------- */
+  .menu {
+    @apply absolute end-0 z-30 mt-1.5 min-w-[13rem] animate-rise-in rounded-xl border border-gray-200 bg-white p-1.5 shadow-pop dark:border-gray-700 dark:bg-gray-800;
+  }
+  .menu-item {
+    @apply flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-start text-sm font-medium text-gray-700 transition-colors hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700;
+  }
+  .menu-item-danger {
+    @apply text-rose-700 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/50;
+  }
+
+  .skeleton {
+    @apply animate-pulse rounded-md bg-gray-200 dark:bg-gray-800;
+  }
+}
+
+/* ---------- SweetAlert2, matched to the system ---------- */
+.swal2-container {
+  font-family: inherit;
+}
+div.swal2-popup {
+  @apply rounded-2xl bg-white text-gray-700 dark:bg-gray-900 dark:text-gray-300;
+  font-family: inherit;
+}
+h2.swal2-title {
+  @apply text-lg font-semibold text-gray-900 dark:text-white;
+}
+div.swal2-html-container {
+  @apply text-sm;
+}
+div.swal2-actions {
+  @apply gap-2;
+}
+.swal2-popup.swal2-toast {
+  @apply rounded-xl border border-gray-200 px-4 py-3 shadow-pop dark:border-gray-700 dark:bg-gray-800;
+}
+.swal2-popup.swal2-toast h2.swal2-title {
+  @apply text-sm font-medium;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

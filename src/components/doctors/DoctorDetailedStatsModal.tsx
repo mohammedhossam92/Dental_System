@@ -1,12 +1,24 @@
 import React, { useState, useMemo } from 'react';
 import {
-  X, Award, GraduationCap, Users, BookOpen, Layers, Briefcase,
-  ChevronDown, ChevronUp, Download, Search, CheckCircle2, Clock,
-  Filter, Sparkles, PieChart, BarChart3, Building, UserCheck, CalendarOff
+  X,
+  Award,
+  GraduationCap,
+  Users,
+  BookOpen,
+  Briefcase,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Search,
+  Clock,
+  Filter,
+  Sparkles,
+  BarChart3,
+  UserCheck
 } from 'lucide-react';
 import type { DoctorWithDetails, DoctorCertificate, DoctorPromotion } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
-import { formatDate, formatCertificateDate, formatDisplayValue } from '../../utils/doctorUtils';
+import { formatDate } from '../../utils/doctorUtils';
 import * as XLSX from 'xlsx';
 import Swal from 'sweetalert2';
 
@@ -337,7 +349,7 @@ export function DoctorDetailedStatsModal({
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-black/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-gray-850 dark:bg-gray-800 rounded-xl sm:rounded-2xl shadow-2xl w-full max-w-6xl max-h-[92dvh] sm:max-h-[94vh] flex flex-col overflow-hidden border border-gray-200 dark:border-gray-700">
+      <div className="card sm:rounded-2xl w-full max-w-6xl max-h-[92dvh] sm:max-h-[94vh] flex flex-col overflow-hidden">
         
         {/* Header */}
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-gray-200 dark:border-gray-700 bg-gradient-to-r from-indigo-50/80 via-blue-50/60 to-purple-50/70 dark:from-gray-900 dark:via-gray-850 dark:to-gray-800 flex items-center justify-between gap-3 shrink-0">
@@ -377,7 +389,7 @@ export function DoctorDetailedStatsModal({
           <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={handleExportStatsToExcel}
-              className="px-3 sm:px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 shadow-sm transition-all active:scale-95"
+              className="btn btn-success btn-sm flex"
               title={isAr ? 'تصدير كامل التقرير الإحصائي إلى إكسيل' : 'Export Full Statistics to Excel'}
             >
               <Download className="w-4 h-4" />
@@ -396,13 +408,13 @@ export function DoctorDetailedStatsModal({
         {/* Duty Status Scope Selector (الكل / على قوة العمل / في إجازة) */}
         <div className="px-4 sm:px-6 py-2.5 bg-indigo-50/40 dark:bg-gray-900/60 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-1.5 sm:gap-2">
-            <span className="text-xs font-bold text-gray-700 dark:text-gray-300 flex items-center gap-1.5 ml-1 rtl:ml-1 ltr:mr-1">
+            <span className="text-xs font-bold text-gray-700 dark:text-gray-300 flex items-center gap-1.5 ms-1">
               <Filter className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
               <span>{isAr ? 'نطاق عرض الأطباء:' : 'Workforce Scope:'}</span>
             </span>
 
             {/* Segmented Duty Buttons */}
-            <div className="inline-flex p-1 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-sm gap-1">
+            <div className="card inline-flex p-1 gap-1">
               {/* Option 1: All Doctors */}
               <button
                 type="button"
@@ -525,7 +537,7 @@ export function DoctorDetailedStatsModal({
               <select
                 value={selectedDegreeType}
                 onChange={(e) => setSelectedDegreeType(e.target.value)}
-                className="px-2.5 py-1.5 text-xs font-semibold rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 focus:ring-2 focus:ring-indigo-500"
+                className="input text-xs h-8"
               >
                 <option value="all">{isAr ? 'جميع الدرجات العلمية' : 'All Academic Degrees'}</option>
                 {activeDegreeTypes.map(deg => (
@@ -535,18 +547,18 @@ export function DoctorDetailedStatsModal({
             )}
 
             <div className="relative flex-1 sm:w-60">
-              <Search className="w-3.5 h-3.5 absolute right-2.5 rtl:right-2.5 ltr:left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+              <Search className="w-3.5 h-3.5 absolute end-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
                 type="text"
                 placeholder={isAr ? 'بحث بالتخصص أو الطبيب أو الجامعة...' : 'Search specialty, doctor, univ...'}
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
-                className="w-full pl-3 rtl:pl-3 ltr:pl-8 pr-8 rtl:pr-8 ltr:pr-3 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 placeholder-gray-400 focus:ring-2 focus:ring-indigo-500"
+                className="input pe-8"
               />
               {searchFilter && (
                 <button
                   onClick={() => setSearchFilter('')}
-                  className="absolute left-2 rtl:left-2 ltr:right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                  className="absolute start-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -630,7 +642,7 @@ export function DoctorDetailedStatsModal({
                     return (
                       <div
                         key={deg.degreeType}
-                        className="bg-white dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden transition-all"
+                        className="card overflow-hidden"
                       >
                         {/* Degree Group Accordion Header */}
                         <div
@@ -672,7 +684,7 @@ export function DoctorDetailedStatsModal({
                               {deg.specialtiesList.map(spec => (
                                 <div
                                   key={spec.specialtyTitle}
-                                  className="bg-white dark:bg-gray-800 rounded-xl p-4 border border-gray-200 dark:border-gray-700 shadow-sm space-y-3 hover:border-indigo-300 dark:hover:border-indigo-700 transition-all"
+                                  className="card p-4 space-y-3 hover:border-indigo-300 dark:hover:border-indigo-700"
                                 >
                                   {/* Specialty Header */}
                                   <div className="flex items-start justify-between gap-2 border-b border-gray-100 dark:border-gray-700/60 pb-2.5">
@@ -774,7 +786,7 @@ export function DoctorDetailedStatsModal({
                 {promotionStats.map((promo) => (
                   <div
                     key={promo.title}
-                    className="bg-white dark:bg-gray-800 rounded-2xl p-4 sm:p-5 border border-gray-200 dark:border-gray-700 shadow-sm space-y-3.5 hover:shadow-md transition-all"
+                    className="card p-4 sm:p-5 space-y-3.5"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5">
@@ -791,7 +803,7 @@ export function DoctorDetailedStatsModal({
                         </div>
                       </div>
 
-                      <div className="text-right rtl:text-right ltr:text-left">
+                      <div className="text-end">
                         <span className="text-xl font-black text-indigo-600 dark:text-indigo-400 block">
                           {promo.count}
                         </span>
@@ -852,7 +864,7 @@ export function DoctorDetailedStatsModal({
           </span>
           <button
             onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-200 font-semibold transition-colors"
+            className="btn btn-secondary"
           >
             {isAr ? 'إغلاق' : 'Close'}
           </button>

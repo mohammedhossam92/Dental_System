@@ -1,16 +1,20 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Plus, Search, Trash2, Clock, Loader2, X, PhoneCall, UserCheck, Edit3 } from 'lucide-react';
+import { Plus, Trash2, Clock, X, PhoneCall, UserCheck, Edit3 } from 'lucide-react';
+import { formatDay } from '../lib/dates';
+import { Badge, EmptyState, Modal, PageHeader, SearchInput, Segmented, TableSkeleton } from '../components/ui';
+import { syncStudentWorkload, fetchPatientLimits, canTakePatient, effectiveLimit, type PatientLimits } from '../utils/studentUtils';
 import { supabase } from '../lib/supabase';
 import type { WaitingListEntry, Student, Treatment, ToothClass } from '../types';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { WhatsAppButton } from '../components/common/WhatsAppButton';
-import Swal from 'sweetalert2';
+import Swal from '../lib/swal';
+import { fetchAll } from '../lib/fetchAll';
 
 const DIAGNOSES = ['rct', 'operative', 'scaling', 'pulpotomy', 'pulpectomy', 'impaction'] as const;
 
 export function WaitingListPage() {
-  const { t, language } = useLanguage();
+  const { t, tr, language } = useLanguage();
   const { organizationId } = useAuth();
   
   // Lists data
@@ -26,6 +30,8 @@ export function WaitingListPage() {
 
   // Search filter
   const [searchTerm, setSearchTerm] = useState('');
+  const [statusTab, setStatusTab] = useState<'all' | 'pending' | 'answered' | 'no_answer'>('all');
+  const [limits, setLimits] = useState<PatientLimits>({ global: 2, perStudent: {} });
 
   // Add Patient form states
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -63,14 +69,16 @@ export function WaitingListPage() {
   async function fetchWaitingList() {
     try {
       setLoading(true);
-      const { data, error } = await supabase
+      const { data, error } = await fetchAll<WaitingListEntry>((from, to) => supabase
         .from('waiting_list')
         .select('*')
         .eq('organization_id', organizationId)
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .order('id')
+        .range(from, to));
 
       if (error) throw error;
-      setEntries(data || []);
+      setEntries(data);
     } catch (error) {
       console.error('Error fetching waiting list:', error);
     } finally {
@@ -80,22 +88,28 @@ export function WaitingListPage() {
 
   async function fetchMetadata() {
     try {
-      const [studentsRes, treatmentsRes, toothClassesRes] = await Promise.all([
-        supabase
+      const [studentsRes, treatmentsRes, toothClassesRes, lim] = await Promise.all([
+        fetchAll<Student>((from, to) => supabase
           .from('students')
           .select('*')
           .eq('registration_status', 'registered')
-          .eq('is_available', true)
-          .eq('organization_id', organizationId),
-        supabase.from('treatments').select('*'),
-        supabase.from('tooth_classes').select('*')
+          .eq('organization_id', organizationId)
+          .order('name')
+          .order('id')
+          .range(from, to)),
+        supabase.from('treatments').select('*').order('name'),
+        supabase.from('tooth_classes').select('*').order('name'),
+        fetchPatientLimits(),
       ]);
 
       if (studentsRes.error) throw studentsRes.error;
       if (treatmentsRes.error) throw treatmentsRes.error;
       if (toothClassesRes.error) throw toothClassesRes.error;
 
-      setStudents(studentsRes.data || []);
+      setLimits(lim);
+      // Offer students who are under their own limit (limits above one used
+      // to be ignored because only "is_available" was checked).
+      setStudents((studentsRes.data || []).filter((s: Student) => canTakePatient(s, lim)));
       setTreatments(treatmentsRes.data || []);
       setToothClasses(toothClassesRes.data || []);
     } catch (error) {
@@ -346,6 +360,7 @@ export function WaitingListPage() {
           tooth_number: toothNumber || '',
           tooth_class_id: selectedToothClassId,
           status: 'in_progress',
+          start_date: new Date().toISOString(),
           payment: payment
         })
         .select('id')
@@ -365,13 +380,8 @@ export function WaitingListPage() {
 
       if (treatmentRowError) throw treatmentRowError;
 
-      // 3. Mark Student as unavailable
-      const { error: studentUpdateError } = await supabase
-        .from('students')
-        .update({ is_available: false })
-        .eq('id', selectedStudentId);
-
-      if (studentUpdateError) throw studentUpdateError;
+      // 3. Recount the student's workload
+      await syncStudentWorkload([selectedStudentId], limits);
 
       // 4. Delete entry from waiting list
       const { error: deleteError } = await supabase
@@ -525,153 +535,117 @@ export function WaitingListPage() {
     return `${day}/${month}/${year} ${hoursStr}:${minutes} ${ampm}`;
   };
 
-  return (
-    <div className="container mx-auto px-4 sm:px-6 py-6 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-white font-sans">
-          {t('waitingListTitle')}
-        </h1>
-        <button
-          onClick={() => {
-            setEditingEntry(null);
-            setPatientName('');
-            setPatientPhone('');
-            setCity('');
-            setDiagnosis('rct');
-            setIsAddModalOpen(true);
-          }}
-          className="flex items-center justify-center px-6 py-3 bg-indigo-600 text-white rounded-lg text-lg font-semibold hover:bg-indigo-700 transition-colors duration-200 shadow"
-        >
-          <Plus className="h-6 w-6 mr-2 ml-2" />
-          {t('addPatientToWaitingList')}
-        </button>
-      </div>
+  const statusTone = { pending: 'neutral', answered: 'success', no_answer: 'danger' } as const;
+  const statusLabel = (s: 'pending' | 'answered' | 'no_answer') =>
+    s === 'answered' ? t('waitingStatusAnswered') : s === 'no_answer' ? t('waitingStatusNoAnswer') : t('waitingStatusPending');
+  const countStatus = (s: string) => (s === 'all' ? entries.length : entries.filter((e) => e.status === s).length);
+  const visibleEntries = statusTab === 'all' ? filteredEntries : filteredEntries.filter((e) => e.status === statusTab);
 
-      {/* Search Bar */}
-      <div className="relative flex-1">
-        <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-5 w-5 text-gray-400" />
-        <input
-          type="text"
-          placeholder={t('searchWaitingList')}
-          className="w-full pl-10 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
+  const openAddModal = () => {
+    setEditingEntry(null);
+    setPatientName('');
+    setPatientPhone('');
+    setCity('');
+    setDiagnosis('rct');
+    setIsAddModalOpen(true);
+  };
+
+  const EntryActions = ({ entry }: { entry: WaitingListEntry }) => (
+    <div className="flex items-center justify-end gap-0.5">
+      <button onClick={() => openAssignModal(entry)} className="btn btn-sm btn-secondary me-1 text-emerald-700 dark:text-emerald-400" title={t('assignToStudent')}>
+        <UserCheck className="h-3.5 w-3.5" />
+        {tr('Assign', 'تعيين')}
+      </button>
+      <button onClick={() => openCallModal(entry)} className="icon-btn h-8 w-8" title={t('updateCallDetails')} aria-label={t('updateCallDetails')}>
+        <PhoneCall className="h-4 w-4" />
+      </button>
+      <button onClick={() => openEditModal(entry)} className="icon-btn h-8 w-8" title={t('edit')} aria-label={t('edit')}>
+        <Edit3 className="h-4 w-4" />
+      </button>
+      <button onClick={() => handleDeleteEntry(entry.id)} className="icon-btn icon-btn-danger h-8 w-8" title={t('delete')} aria-label={t('delete')}>
+        <Trash2 className="h-4 w-4" />
+      </button>
+    </div>
+  );
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title={t('waitingListTitle')}
+        description={tr(`${entries.length} people waiting · ${countStatus('pending')} not called yet`, `${entries.length} في الانتظار · ${countStatus('pending')} لم يتم الاتصال بهم`)}
+        actions={
+          <button onClick={openAddModal} className="btn btn-primary">
+            <Plus className="h-4 w-4" />
+            {t('addPatientToWaitingList')}
+          </button>
+        }
+      />
+
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+        <Segmented
+          value={statusTab}
+          onChange={setStatusTab}
+          options={[
+            { value: 'all', label: t('All'), count: countStatus('all') },
+            { value: 'pending', label: t('waitingStatusPending'), count: countStatus('pending') },
+            { value: 'answered', label: t('waitingStatusAnswered'), count: countStatus('answered') },
+            { value: 'no_answer', label: t('waitingStatusNoAnswer'), count: countStatus('no_answer') },
+          ]}
         />
+        <SearchInput className="flex-1" value={searchTerm} onChange={setSearchTerm} placeholder={t('searchWaitingList')} />
       </div>
 
       {loading ? (
-        <div className="flex flex-col items-center justify-center py-12">
-          <Loader2 className="h-12 w-12 text-indigo-600 dark:text-indigo-400 animate-spin mb-4" />
-          <p className="text-gray-600 dark:text-gray-400">{t('loading')}</p>
-        </div>
-      ) : filteredEntries.length === 0 ? (
-        <div className="text-center py-12 bg-white dark:bg-gray-800 rounded-xl shadow p-6">
-          <Clock className="h-12 w-12 text-gray-400 dark:text-gray-500 mx-auto mb-4" />
-          <p className="text-gray-500 dark:text-gray-400">{t('noWaitingPatients')}</p>
+        <div className="card"><TableSkeleton /></div>
+      ) : visibleEntries.length === 0 ? (
+        <div className="card">
+          <EmptyState
+            icon={<Clock className="h-5 w-5" />}
+            title={entries.length === 0 ? t('noWaitingPatients') : t('No results')}
+            action={entries.length === 0 ? <button onClick={openAddModal} className="btn btn-primary"><Plus className="h-4 w-4" />{t('addPatientToWaitingList')}</button> : undefined}
+          />
         </div>
       ) : (
         <>
-          {/* DESKTOP TABLE VIEW */}
-          <div className="bg-white dark:bg-gray-800 shadow-lg rounded-lg overflow-hidden hidden sm:block">
+          {/* Table (laptop and up) */}
+          <div className="card hidden overflow-hidden lg:block">
             <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
-                <thead className="bg-gray-50 dark:bg-gray-900">
+              <table className="data-table">
+                <thead>
                   <tr>
-                    <th className="px-4 py-3 text-left rtl:text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                      {t('patientName')}
-                    </th>
-                    <th className="px-4 py-3 text-left rtl:text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                      {t('patientPhone')}
-                    </th>
-                    <th className="px-4 py-3 text-left rtl:text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                      {t('city')}
-                    </th>
-                    <th className="px-4 py-3 text-left rtl:text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                      {t('diagnosis')}
-                    </th>
-                    <th className="px-4 py-3 text-left rtl:text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                      {t('callStatus')}
-                    </th>
-                    <th className="px-4 py-3 text-left rtl:text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                      {t('appointmentInfo')}
-                    </th>
-                    <th className="px-4 py-3 text-left rtl:text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                      {t('notes')}
-                    </th>
-                    <th className="px-4 py-3 text-left rtl:text-right text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                      {t('addedDate')}
-                    </th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
-                      {t('actions')}
-                    </th>
+                    <th>{t('patientName')}</th>
+                    <th>{t('patientPhone')}</th>
+                    <th>{t('diagnosis')}</th>
+                    <th>{t('callStatus')}</th>
+                    <th>{t('appointmentInfo')}</th>
+                    <th>{t('notes')}</th>
+                    <th>{t('addedDate')}</th>
+                    <th className="col-sticky"><span className="sr-only">{t('actions')}</span></th>
                   </tr>
                 </thead>
-                <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-                  {filteredEntries.map((entry) => (
+                <tbody>
+                  {visibleEntries.map((entry) => (
                     <tr key={entry.id}>
-                      <td className="px-4 py-4 whitespace-nowrap text-sm font-semibold text-gray-900 dark:text-white">
-                        {entry.patient_name}
+                      <td>
+                        <p className="font-medium text-gray-900 dark:text-white">{entry.patient_name}</p>
+                        <p className="text-xs text-gray-500 dark:text-gray-400">{entry.city}</p>
                       </td>
-                      <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-300">
-                        <div className="flex items-center gap-1.5 font-mono">
-                          <span>{entry.patient_phone}</span>
+                      <td>
+                        <div className="flex items-center gap-1.5">
+                          <a href={`tel:${entry.patient_phone}`} dir="ltr" className="tabular hover:text-brand-700 hover:underline">{entry.patient_phone}</a>
                           <WhatsAppButton phone={entry.patient_phone} size="xs" />
                         </div>
                       </td>
-                      <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-300">
-                        {entry.city}
+                      <td><Badge tone="info">{getDiagnosisLabel(entry.diagnosis)}</Badge></td>
+                      <td>
+                        <button onClick={() => openCallModal(entry)} className="hover:opacity-80" title={t('updateCallDetails')}>
+                          <Badge tone={statusTone[entry.status]} dot>{statusLabel(entry.status)}</Badge>
+                        </button>
                       </td>
-                      <td className="px-4 py-4 whitespace-nowrap text-sm">
-                        <span className="px-3 py-1 inline-flex text-xs leading-5 font-semibold rounded-full bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200">
-                          {getDiagnosisLabel(entry.diagnosis)}
-                        </span>
-                      </td>
-                      <td className="px-4 py-4 whitespace-nowrap text-sm">
-                        <div className="flex items-center gap-2">
-                          {getStatusBadge(entry.status)}
-                          <button
-                            onClick={() => openCallModal(entry)}
-                            className="p-1 hover:bg-gray-200 dark:hover:bg-gray-700 rounded text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
-                            title={t('updateCallDetails')}
-                          >
-                            <PhoneCall className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </td>
-                      <td className="px-4 py-4 text-sm text-gray-500 dark:text-gray-300 whitespace-nowrap" title={entry.appointment_info || ''}>
-                        {entry.appointment_info ? formatAppointmentDate(entry.appointment_info) : <span className="text-gray-400 dark:text-gray-600">N/A</span>}
-                      </td>
-                      <td className="px-4 py-4 text-sm text-gray-500 dark:text-gray-300 max-w-xs truncate" title={entry.notes || ''}>
-                        {entry.notes || <span className="text-gray-400 dark:text-gray-600">N/A</span>}
-                      </td>
-                      <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-300">
-                        {formatAddedDate(entry.created_at)}
-                      </td>
-                      <td className="px-4 py-4 whitespace-nowrap text-sm text-center">
-                        <div className="flex items-center justify-center gap-3">
-                          <button
-                            onClick={() => openAssignModal(entry)}
-                            className="flex items-center justify-center p-1.5 bg-green-50 hover:bg-green-100 dark:bg-green-950/30 dark:hover:bg-green-900/50 rounded text-green-600 dark:text-green-400"
-                            title={t('assignToStudent')}
-                          >
-                            <UserCheck className="h-5 w-5" />
-                          </button>
-                          <button
-                            onClick={() => openEditModal(entry)}
-                            className="flex items-center justify-center p-1.5 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 dark:hover:bg-blue-900/50 rounded text-blue-600 dark:text-blue-400"
-                            title={language === 'ar' ? 'تعديل' : 'Edit'}
-                          >
-                            <Edit3 className="h-5 w-5" />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteEntry(entry.id)}
-                            className="p-1.5 hover:bg-red-50 dark:hover:bg-red-950/30 rounded text-red-600 dark:text-red-400"
-                            title={t('delete')}
-                          >
-                            <Trash2 className="h-5 w-5" />
-                          </button>
-                        </div>
-                      </td>
+                      <td>{entry.appointment_info ? formatAppointmentDate(entry.appointment_info) : <span className="text-gray-400">—</span>}</td>
+                      <td className="max-w-[12rem] truncate" title={entry.notes || ''}>{entry.notes || <span className="text-gray-400">—</span>}</td>
+                      <td title={formatAddedDate(entry.created_at)}>{formatDay(entry.created_at, language)}</td>
+                      <td className="col-sticky py-1.5"><EntryActions entry={entry} /></td>
                     </tr>
                   ))}
                 </tbody>
@@ -679,85 +653,32 @@ export function WaitingListPage() {
             </div>
           </div>
 
-          {/* MOBILE CARD VIEW */}
-          <div className="sm:hidden space-y-4">
-            {filteredEntries.map((entry) => (
-              <div key={entry.id} className="bg-white dark:bg-gray-800 p-4 rounded-xl shadow border border-gray-200 dark:border-gray-700 space-y-3">
-                <div className="flex justify-between items-start">
-                  <div>
-                    <h3 className="text-base font-bold text-gray-900 dark:text-white">{entry.patient_name}</h3>
-                    <p className="text-xs text-gray-500 dark:text-gray-450 mt-0.5">{entry.city}</p>
-                  </div>
-                  <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200">
-                    {getDiagnosisLabel(entry.diagnosis)}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-xs border-t border-b dark:border-gray-750 py-2.5 my-2.5">
-                  <div>
-                    <span className="block text-gray-400 dark:text-gray-500 mb-0.5">{t('patientPhone')}</span>
-                    <div className="flex items-center gap-1.5 font-mono">
-                      <a href={`tel:${entry.patient_phone}`} className="text-indigo-600 dark:text-indigo-400 font-medium hover:underline">
-                        {entry.patient_phone}
-                      </a>
-                      <WhatsAppButton phone={entry.patient_phone} size="xs" />
+          {/* Cards (phones and tablets) */}
+          <div className="grid gap-3 sm:grid-cols-2 lg:hidden">
+            {visibleEntries.map((entry) => (
+              <div key={entry.id} className="card flex flex-col p-4">
+                <div className="flex-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-gray-900 dark:text-white">{entry.patient_name}</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">{entry.city} · {formatDay(entry.created_at, language)}</p>
                     </div>
+                    <Badge tone="info">{getDiagnosisLabel(entry.diagnosis)}</Badge>
                   </div>
-                  <div>
-                    <span className="block text-gray-400 dark:text-gray-500 mb-0.5">{t('addedDate')}</span>
-                    <span className="text-gray-700 dark:text-gray-300">{formatAddedDate(entry.created_at)}</span>
+                  <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+                    <a href={`tel:${entry.patient_phone}`} dir="ltr" className="tabular font-medium text-brand-700 dark:text-brand-300">{entry.patient_phone}</a>
+                    <WhatsAppButton phone={entry.patient_phone} size="xs" />
+                    <Badge tone={statusTone[entry.status]} dot>{statusLabel(entry.status)}</Badge>
                   </div>
-                  <div className="col-span-2">
-                    <span className="block text-gray-400 dark:text-gray-500 mb-1">{t('callStatus')}</span>
-                    <div className="flex items-center gap-2">
-                      {getStatusBadge(entry.status)}
-                      <button
-                        onClick={() => openCallModal(entry)}
-                        className="p-1 hover:bg-gray-250 dark:hover:bg-gray-700 rounded text-gray-500 dark:text-gray-450"
-                        title={t('updateCallDetails')}
-                      >
-                        <PhoneCall className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                  {entry.appointment_info && (
-                    <div className="col-span-2">
-                      <span className="block text-gray-400 dark:text-gray-500 mb-0.5">{t('appointmentInfo')}</span>
-                      <span className="text-gray-700 dark:text-gray-300 font-medium">{formatAppointmentDate(entry.appointment_info)}</span>
-                    </div>
-                  )}
-                  {entry.notes && (
-                    <div className="col-span-2">
-                      <span className="block text-gray-400 dark:text-gray-500 mb-0.5">{t('notes')}</span>
-                      <p className="text-gray-700 dark:text-gray-300 bg-gray-50 dark:bg-gray-900/50 p-2 rounded text-xs whitespace-pre-wrap">
-                        {entry.notes}
-                      </p>
+                  {(entry.appointment_info || entry.notes) && (
+                    <div className="mt-2 space-y-1 text-xs text-gray-600 dark:text-gray-300">
+                      {entry.appointment_info && <p><span className="text-gray-400">{t('appointmentInfo')}:</span> {formatAppointmentDate(entry.appointment_info)}</p>}
+                      {entry.notes && <p className="line-clamp-2"><span className="text-gray-400">{t('notes')}:</span> {entry.notes}</p>}
                     </div>
                   )}
                 </div>
-
-                <div className="flex justify-end gap-2 pt-1">
-                  <button
-                    onClick={() => openAssignModal(entry)}
-                    className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg text-xs font-bold transition-colors"
-                  >
-                    <UserCheck className="h-4 w-4" />
-                    {t('assignToStudent')}
-                  </button>
-                  <button
-                    onClick={() => openEditModal(entry)}
-                    className="flex items-center justify-center p-2 bg-blue-50 dark:bg-blue-950/20 text-blue-600 dark:text-blue-400 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/30 transition-colors"
-                    title={language === 'ar' ? 'تعديل' : 'Edit'}
-                  >
-                    <Edit3 className="h-4 w-4" />
-                  </button>
-                  <button
-                    onClick={() => handleDeleteEntry(entry.id)}
-                    className="flex items-center justify-center p-2 bg-red-50 dark:bg-red-950/20 text-red-600 dark:text-red-400 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/30 transition-colors"
-                    title={t('delete')}
-                  >
-                    <Trash2 className="h-4.5 w-4.5" />
-                  </button>
+                <div className="mt-3 border-t border-gray-100 pt-2 dark:border-gray-800">
+                  <EntryActions entry={entry} />
                 </div>
               </div>
             ))}
@@ -767,334 +688,304 @@ export function WaitingListPage() {
 
       {/* Modal - Add Patient to Waiting List */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in duration-200">
-            <div className="flex justify-between items-center px-6 py-4 bg-indigo-600 text-white">
-              <h3 className="text-xl font-bold">{editingEntry ? (language === 'ar' ? 'تعديل بيانات المريض' : 'Edit Patient Information') : t('addPatientToWaitingList')}</h3>
-              <button onClick={() => { setIsAddModalOpen(false); setEditingEntry(null); }} className="text-white hover:text-gray-200">
-                <X className="h-6 w-6" />
-              </button>
-            </div>
-
-            <form onSubmit={handleAddEntry} className="p-6 space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  {t('patientName')} *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={patientName}
-                  onChange={(e) => setPatientName(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  {t('patientPhone')} *
-                </label>
-                <input
-                  type="tel"
-                  required
-                  value={patientPhone}
-                  onChange={(e) => setPatientPhone(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  {t('city')} *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  {t('diagnosis')} *
-                </label>
-                <select
-                  value={diagnosis}
-                  onChange={(e) => setDiagnosis(e.target.value as typeof DIAGNOSES[number])}
-                  className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white"
-                >
-                  {DIAGNOSES.map((diag) => (
-                    <option key={diag} value={diag}>
-                      {getDiagnosisLabel(diag)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex justify-end gap-3 pt-4 border-t dark:border-gray-700">
-                <button
-                  type="button"
-                  onClick={() => setIsAddModalOpen(false)}
-                  className="px-4 py-2 border rounded-md text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-750 transition-colors"
-                  disabled={submitting}
-                >
-                  {t('cancel')}
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors"
-                  disabled={submitting}
-                >
-                  {submitting ? t('loading') : t('save')}
-                </button>
-              </div>
-            </form>
+      <Modal onClose={() => { setIsAddModalOpen(false); setEditingEntry(null); }} title={editingEntry ? (language === 'ar' ? 'تعديل بيانات المريض' : 'Edit Patient Information') : t('addPatientToWaitingList')} size="md">
+        <form onSubmit={handleAddEntry} className="space-y-4">
+          <div>
+            <label className="label">
+              {t('patientName')} *
+            </label>
+            <input
+              type="text"
+              required
+              value={patientName}
+              onChange={(e) => setPatientName(e.target.value)}
+              className="input"
+            />
           </div>
-        </div>
+
+          <div>
+            <label className="label">
+              {t('patientPhone')} *
+            </label>
+            <input
+              type="tel"
+              required
+              value={patientPhone}
+              onChange={(e) => setPatientPhone(e.target.value)}
+              className="input"
+            />
+          </div>
+
+          <div>
+            <label className="label">
+              {t('city')} *
+            </label>
+            <input
+              type="text"
+              required
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              className="input"
+            />
+          </div>
+
+          <div>
+            <label className="label">
+              {t('diagnosis')} *
+            </label>
+            <select
+              value={diagnosis}
+              onChange={(e) => setDiagnosis(e.target.value as typeof DIAGNOSES[number])}
+              className="input"
+            >
+              {DIAGNOSES.map((diag) => (
+                <option key={diag} value={diag}>
+                  {getDiagnosisLabel(diag)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-col-reverse gap-2 border-t border-gray-100 pt-4 dark:border-gray-800 sm:flex-row sm:justify-end">
+            <button
+              type="button"
+              onClick={() => setIsAddModalOpen(false)}
+              className="btn btn-secondary"
+              disabled={submitting}
+            >
+              {t('cancel')}
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={submitting}
+            >
+              {submitting ? t('loading') : t('save')}
+            </button>
+          </div>
+        </form>
+      </Modal>
       )}
 
       {/* Modal - Update Call details & Notes */}
       {isCallModalOpen && selectedEntryForCall && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in duration-200">
-            <div className="flex justify-between items-center px-6 py-4 bg-indigo-600 text-white">
-              <h3 className="text-xl font-bold">{t('updateCallDetails')}</h3>
-              <button onClick={() => { setIsCallModalOpen(false); setSelectedEntryForCall(null); }} className="text-white hover:text-gray-200">
-                <X className="h-6 w-6" />
-              </button>
-            </div>
-
-            <form onSubmit={handleUpdateCallDetails} className="p-6 space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  {t('callStatus')} *
-                </label>
-                <select
-                  value={callStatus}
-                  onChange={(e) => setCallStatus(e.target.value as 'pending' | 'answered' | 'no_answer')}
-                  className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-                >
-                  <option value="pending">{t('waitingStatusPending')}</option>
-                  <option value="answered">{t('waitingStatusAnswered')}</option>
-                  <option value="no_answer">{t('waitingStatusNoAnswer')}</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  {t('appointmentInfo')}
-                </label>
-                <input
-                  type="date"
-                  value={appointmentInfo}
-                  onChange={(e) => setAppointmentInfo(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-700"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  {t('notes')}
-                </label>
-                <textarea
-                  rows={4}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder={language === 'ar' ? 'ملاحظات أخرى...' : 'Any other notes...'}
-                  className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-                />
-              </div>
-
-              <div className="flex justify-end gap-3 pt-4 border-t dark:border-gray-700">
-                <button
-                  type="button"
-                  onClick={() => { setIsCallModalOpen(false); setSelectedEntryForCall(null); }}
-                  className="px-4 py-2 border rounded-md text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-750 transition-colors"
-                  disabled={submitting}
-                >
-                  {t('cancel')}
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 transition-colors"
-                  disabled={submitting}
-                >
-                  {submitting ? t('loading') : t('save')}
-                </button>
-              </div>
-            </form>
+      <Modal onClose={() => { setIsCallModalOpen(false); setSelectedEntryForCall(null); }} title={t('updateCallDetails')} size="md">
+        <form onSubmit={handleUpdateCallDetails} className="space-y-4">
+          <div>
+            <label className="label">
+              {t('callStatus')} *
+            </label>
+            <select
+              value={callStatus}
+              onChange={(e) => setCallStatus(e.target.value as 'pending' | 'answered' | 'no_answer')}
+              className="input"
+            >
+              <option value="pending">{t('waitingStatusPending')}</option>
+              <option value="answered">{t('waitingStatusAnswered')}</option>
+              <option value="no_answer">{t('waitingStatusNoAnswer')}</option>
+            </select>
           </div>
-        </div>
+
+          <div>
+            <label className="label">
+              {t('appointmentInfo')}
+            </label>
+            <input
+              type="date"
+              value={appointmentInfo}
+              onChange={(e) => setAppointmentInfo(e.target.value)}
+              className="input"
+            />
+          </div>
+
+          <div>
+            <label className="label">
+              {t('notes')}
+            </label>
+            <textarea
+              rows={4}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder={language === 'ar' ? 'ملاحظات أخرى...' : 'Any other notes...'}
+              className="input"
+            />
+          </div>
+
+          <div className="flex flex-col-reverse gap-2 border-t border-gray-100 pt-4 dark:border-gray-800 sm:flex-row sm:justify-end">
+            <button
+              type="button"
+              onClick={() => { setIsCallModalOpen(false); setSelectedEntryForCall(null); }}
+              className="btn btn-secondary"
+              disabled={submitting}
+            >
+              {t('cancel')}
+            </button>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={submitting}
+            >
+              {submitting ? t('loading') : t('save')}
+            </button>
+          </div>
+        </form>
+      </Modal>
       )}
 
       {/* Modal - Assign Waiting List Patient to Student */}
       {isAssignModalOpen && selectedEntryForAssign && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-lg overflow-hidden animate-in fade-in zoom-in duration-200">
-            <div className="flex justify-between items-center px-6 py-4 bg-indigo-600 text-white">
-              <h3 className="text-xl font-bold flex items-center gap-2">
-                <UserCheck className="h-6 w-6" />
-                {t('assignToStudent')}
-              </h3>
-              <button onClick={() => { setIsAssignModalOpen(false); setSelectedEntryForAssign(null); }} className="text-white hover:text-gray-200">
-                <X className="h-6 w-6" />
-              </button>
+      <Modal onClose={() => { setIsAssignModalOpen(false); setSelectedEntryForAssign(null); }} title={t('assignToStudent')} icon={<UserCheck className="h-5 w-5" />} size="lg">
+        <form onSubmit={handleAssignPatient} className="space-y-4">
+          <div className="bg-indigo-50 dark:bg-indigo-950/20 p-3 rounded-lg text-sm text-indigo-900 dark:text-indigo-200">
+            <p><strong>{t('patientName')}:</strong> {selectedEntryForAssign.patient_name}</p>
+            <p><strong>{t('patientPhone')}:</strong> {selectedEntryForAssign.patient_phone}</p>
+            <p><strong>{t('city')}:</strong> {selectedEntryForAssign.city}</p>
+            <p><strong>{t('diagnosis')} {language === 'ar' ? 'المطلوب' : 'Requested'}:</strong> {getDiagnosisLabel(selectedEntryForAssign.diagnosis)}</p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="label">
+                {t('ticketNumber')} *
+              </label>
+              <input
+                type="text"
+                required
+                value={ticketNumber}
+                onChange={(e) => setTicketNumber(e.target.value)}
+                className="input"
+              />
             </div>
 
-            <form onSubmit={handleAssignPatient} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
-              <div className="bg-indigo-50 dark:bg-indigo-950/20 p-3 rounded-lg text-sm text-indigo-900 dark:text-indigo-200">
-                <p><strong>{t('patientName')}:</strong> {selectedEntryForAssign.patient_name}</p>
-                <p><strong>{t('patientPhone')}:</strong> {selectedEntryForAssign.patient_phone}</p>
-                <p><strong>{t('city')}:</strong> {selectedEntryForAssign.city}</p>
-                <p><strong>{t('diagnosis')} {language === 'ar' ? 'المطلوب' : 'Requested'}:</strong> {getDiagnosisLabel(selectedEntryForAssign.diagnosis)}</p>
-              </div>
+            <div>
+              <label className="label">
+                {language === 'ar' ? 'العمر' : 'Age'}
+              </label>
+              <input
+                type="number"
+                value={age}
+                onChange={(e) => setAge(e.target.value ? Number(e.target.value) : '')}
+                className="input"
+              />
+            </div>
+          </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    {t('ticketNumber')} *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={ticketNumber}
-                    onChange={(e) => setTicketNumber(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
+          <div>
+            <label className="label">
+              {t('assignedStudent')} *
+            </label>
+            <select
+              required
+              value={selectedStudentId}
+              onChange={(e) => setSelectedStudentId(e.target.value)}
+              className="input"
+            >
+              <option value="">{language === 'ar' ? 'اختر الطالب...' : 'Select student...'}</option>
+              {students.map(s => (
+                <option key={s.id} value={s.id}>
+                  {s.name} · {s.patients_in_progress || 0}/{effectiveLimit(s.id, limits)}{s.city ? ` · ${s.city}` : ''}
+                </option>
+              ))}
+            </select>
+            {students.length === 0 && (
+              <p className="text-xs text-red-500 mt-1">
+                {language === 'ar' ? 'لا يوجد طلاب متاحين حالياً.' : 'No available registered students found.'}
+              </p>
+            )}
+          </div>
 
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                    {language === 'ar' ? 'العمر' : 'Age'}
-                  </label>
-                  <input
-                    type="number"
-                    value={age}
-                    onChange={(e) => setAge(e.target.value ? Number(e.target.value) : '')}
-                    className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-              </div>
+          <div className="border-t dark:border-gray-700 my-4 pt-3">
+            <h4 className="text-md font-semibold text-gray-800 dark:text-gray-200 mb-3">
+              {language === 'ar' ? 'تفاصيل السن والعلاج' : 'Tooth & Treatment Details'}
+            </h4>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  {t('assignedStudent')} *
+                <label className="label">
+                  {t('treatmentName')} *
                 </label>
                 <select
                   required
-                  value={selectedStudentId}
-                  onChange={(e) => setSelectedStudentId(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500"
+                  value={selectedTreatmentId}
+                  onChange={(e) => setSelectedTreatmentId(e.target.value)}
+                  className="input"
                 >
-                  <option value="">{language === 'ar' ? 'اختر الطالب...' : 'Select student...'}</option>
-                  {students.map(s => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({language === 'ar' ? 'المدينة' : 'City'}: {s.city || 'N/A'})
+                  <option value="">{language === 'ar' ? 'اختر العلاج...' : 'Select treatment...'}</option>
+                  {treatments.map(t => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="label">
+                  {t('toothClass')} *
+                </label>
+                <select
+                  required
+                  value={selectedToothClassId}
+                  onChange={(e) => setSelectedToothClassId(e.target.value)}
+                  className="input"
+                >
+                  <option value="">{language === 'ar' ? 'اختر التصنيف...' : 'Select class...'}</option>
+                  {toothClasses.map(tc => (
+                    <option key={tc.id} value={tc.id}>
+                      {tc.name === 'pediatric' ? (language === 'ar' ? 'أطفال' : 'pediatric') : tc.name}
                     </option>
                   ))}
                 </select>
-                {students.length === 0 && (
-                  <p className="text-xs text-red-500 mt-1">
-                    {language === 'ar' ? 'لا يوجد طلاب متاحين حالياً.' : 'No available registered students found.'}
-                  </p>
-                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-3">
+              <div>
+                <label className="label">
+                  {language === 'ar' ? 'رقم السن' : 'Tooth Number'} (أدخل رقم السن أو اتركه فارغاً للأطفال)
+                </label>
+                <input
+                  type="text"
+                  value={toothNumber}
+                  onChange={(e) => setToothNumber(e.target.value)}
+                  className="input"
+                />
               </div>
 
-              <div className="border-t dark:border-gray-700 my-4 pt-3">
-                <h4 className="text-md font-semibold text-gray-800 dark:text-gray-200 mb-3">
-                  {language === 'ar' ? 'تفاصيل السن والعلاج' : 'Tooth & Treatment Details'}
-                </h4>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                      {t('treatmentName')} *
-                    </label>
-                    <select
-                      required
-                      value={selectedTreatmentId}
-                      onChange={(e) => setSelectedTreatmentId(e.target.value)}
-                      className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500"
-                    >
-                      <option value="">{language === 'ar' ? 'اختر العلاج...' : 'Select treatment...'}</option>
-                      {treatments.map(t => (
-                        <option key={t.id} value={t.id}>{t.name}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                      {t('toothClass')} *
-                    </label>
-                    <select
-                      required
-                      value={selectedToothClassId}
-                      onChange={(e) => setSelectedToothClassId(e.target.value)}
-                      className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500"
-                    >
-                      <option value="">{language === 'ar' ? 'اختر التصنيف...' : 'Select class...'}</option>
-                      {toothClasses.map(tc => (
-                        <option key={tc.id} value={tc.id}>
-                          {tc.name === 'pediatric' ? (language === 'ar' ? 'أطفال' : 'pediatric') : tc.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-3">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                      {language === 'ar' ? 'رقم السن' : 'Tooth Number'} (أدخل رقم السن أو اتركه فارغاً للأطفال)
-                    </label>
-                    <input
-                      type="text"
-                      value={toothNumber}
-                      onChange={(e) => setToothNumber(e.target.value)}
-                      className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                      {language === 'ar' ? 'طريقة الدفع' : 'Payment Type'}
-                    </label>
-                    <select
-                      value={payment}
-                      onChange={(e) => setPayment(e.target.value as 'free' | 'economical' | 'unknown')}
-                      className="w-full px-3 py-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500"
-                    >
-                      <option value="unknown">{language === 'ar' ? 'غير معروف' : 'Unknown'}</option>
-                      <option value="free">{language === 'ar' ? 'مجاني' : 'Free'}</option>
-                      <option value="economical">{language === 'ar' ? 'اقتصادي' : 'Economical'}</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-3 pt-4 border-t dark:border-gray-700">
-                <button
-                  type="button"
-                  onClick={() => { setIsAssignModalOpen(false); setSelectedEntryForAssign(null); }}
-                  className="px-4 py-2 border rounded-md text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-750 transition-colors"
-                  disabled={assigning}
+              <div>
+                <label className="label">
+                  {language === 'ar' ? 'طريقة الدفع' : 'Payment Type'}
+                </label>
+                <select
+                  value={payment}
+                  onChange={(e) => setPayment(e.target.value as 'free' | 'economical' | 'unknown')}
+                  className="input"
                 >
-                  {t('cancel')}
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 transition-colors"
-                  disabled={assigning}
-                >
-                  {assigning ? t('loading') : t('assignToStudent')}
-                </button>
+                  <option value="unknown">{language === 'ar' ? 'غير معروف' : 'Unknown'}</option>
+                  <option value="free">{language === 'ar' ? 'مجاني' : 'Free'}</option>
+                  <option value="economical">{language === 'ar' ? 'اقتصادي' : 'Economical'}</option>
+                </select>
               </div>
-            </form>
+            </div>
           </div>
-        </div>
+
+          <div className="flex flex-col-reverse gap-2 border-t border-gray-100 pt-4 dark:border-gray-800 sm:flex-row sm:justify-end">
+            <button
+              type="button"
+              onClick={() => { setIsAssignModalOpen(false); setSelectedEntryForAssign(null); }}
+              className="btn btn-secondary"
+              disabled={assigning}
+            >
+              {t('cancel')}
+            </button>
+            <button
+              type="submit"
+              className="btn btn-success"
+              disabled={assigning}
+            >
+              {assigning ? t('loading') : t('assignToStudent')}
+            </button>
+          </div>
+        </form>
+      </Modal>
       )}
     </div>
   );

@@ -1,8 +1,21 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  X, User, Award, Clock, TrendingUp, Layers, FileText, Plus, Edit, Trash2,
-  Calendar, Phone, MapPin, CreditCard, CheckCircle2, AlertCircle, ExternalLink,
-  Upload, Sparkles, Building, ChevronRight, ShieldCheck, Download, Briefcase
+  X,
+  User,
+  Award,
+  Clock,
+  TrendingUp,
+  Layers,
+  FileText,
+  Plus,
+  Edit,
+  Trash2,
+  Calendar,
+  CheckCircle2,
+  ExternalLink,
+  Upload,
+  ShieldCheck,
+  Briefcase
 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import type {
@@ -13,9 +26,16 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
 import { WhatsAppButton } from '../common/WhatsAppButton';
 import {
-  formatDate, formatMonthYear, formatCertificateDate, getCertificateSummary,
-  getCurrentEmploymentStatus, uploadDoctorFile, formatDisplayValue, getDoctorLastUpdated,
-  touchDoctorUpdatedAt, getDoctorAge, getDoctorBirthDate
+  formatDate,
+  formatCertificateDate,
+  getCertificateSummary,
+  getCurrentEmploymentStatus,
+  uploadDoctorFile,
+  formatDisplayValue,
+  getDoctorLastUpdated,
+  touchDoctorUpdatedAt,
+  getDoctorAge,
+  getDoctorBirthDate
 } from '../../utils/doctorUtils';
 import { DoctorFormModal } from './DoctorFormModal';
 import { CertificateFormModal } from './CertificateFormModal';
@@ -269,8 +289,8 @@ export function DoctorDetailsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-      <div className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92dvh] sm:max-h-[92vh] flex flex-col overflow-hidden border border-gray-200 dark:border-gray-700 animate-in fade-in zoom-in-95 duration-200">
+    <div className="modal-overlay">
+      <div className="card sm:rounded-2xl w-full max-w-5xl max-h-[92dvh] sm:max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95">
         
         {/* Top Header Card */}
         <div className="px-3.5 sm:px-6 py-3 sm:py-4 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 flex flex-col gap-2.5 sm:gap-3 shrink-0">
@@ -282,7 +302,7 @@ export function DoctorDetailsModal({
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center space-x-1.5 rtl:space-x-reverse flex-wrap gap-1">
-                  <h1 className="text-base sm:text-xl md:text-2xl font-bold text-gray-900 dark:text-white truncate">
+                  <h1 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white text-base truncate">
                     {doctorDetails?.name || t('loading')}
                   </h1>
                   {doctorDetails?.current_status && (
@@ -516,7 +536,7 @@ export function DoctorDetailsModal({
                           const age = getDoctorAge(doctorDetails);
                           if (age !== null) {
                             return (
-                              <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 mr-2 rtl:mr-2 rtl:ml-0 inline-block">
+                              <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 me-2 inline-block">
                                 ({language === 'ar' ? `${age} سنة` : `${age} years old`})
                               </span>
                             );
@@ -591,7 +611,7 @@ export function DoctorDetailsModal({
                         setSelectedHistory(null);
                         setIsHistoryModalOpen(true);
                       }}
-                      className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 shadow-md shadow-blue-600/20"
+                      className="btn btn-primary btn-sm flex"
                     >
                       <Plus className="w-4 h-4" />
                       <span>{t('addStatusPeriod')}</span>
@@ -604,13 +624,13 @@ export function DoctorDetailsModal({
                       <p className="text-sm text-gray-500">{language === 'ar' ? 'لا توجد فترات وظيفية مسجلة' : 'No history periods recorded'}</p>
                     </div>
                   ) : (
-                    <div className="relative border-r-2 border-indigo-200 dark:border-gray-700 mr-4 rtl:mr-4 rtl:border-r-2 rtl:border-l-0 ltr:border-l-2 ltr:ml-4 ltr:border-r-0 space-y-6 py-2">
+                    <div className="relative border-e-2 border-indigo-200 dark:border-gray-700 me-4 rtl:border-r-2 rtl:border-l-0 ltr:border-l-2 ltr:border-r-0 space-y-6 py-2">
                       {doctorDetails?.employment_history?.map((period, idx) => {
                         const isCurrent = !period.end_date || new Date(period.end_date).getTime() >= new Date().getTime();
                         return (
-                          <div key={period.id} className="relative pr-6 rtl:pr-6 ltr:pl-6 ltr:pr-0">
+                          <div key={period.id} className="relative pe-6">
                             {/* Dot on timeline */}
-                            <span className={`absolute top-1.5 right-[-7px] rtl:right-[-7px] ltr:left-[-7px] w-3.5 h-3.5 rounded-full border-2 border-white dark:border-gray-800 ${
+                            <span className={`absolute top-1.5 end-[-7px] w-3.5 h-3.5 rounded-full border-2 border-white dark:border-gray-800 ${
                               isCurrent ? 'bg-emerald-500 ring-4 ring-emerald-100 dark:ring-emerald-950' : 'bg-gray-400'
                             }`} />
 
@@ -702,7 +722,7 @@ export function DoctorDetailsModal({
                         setSelectedCert(null);
                         setIsCertModalOpen(true);
                       }}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 shadow-md shadow-emerald-600/20"
+                      className="btn btn-success btn-sm flex"
                     >
                       <Plus className="w-4 h-4" />
                       <span>{t('addCertificate')}</span>
@@ -738,12 +758,12 @@ export function DoctorDetailsModal({
                                 <span className="shrink-0">
                                   {isObtained ? (
                                     <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                                      <CheckCircle2 className="w-3 h-3 mr-1 rtl:mr-0 rtl:ml-1 text-emerald-600 dark:text-emerald-400" />
+                                      <CheckCircle2 className="w-3 h-3 me-1 text-emerald-600 dark:text-emerald-400" />
                                       {t('obtained')}
                                     </span>
                                   ) : (
                                     <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                                      <Clock className="w-3 h-3 mr-1 rtl:mr-0 rtl:ml-1 text-blue-600 dark:text-blue-400" />
+                                      <Clock className="w-3 h-3 me-1 text-blue-600 dark:text-blue-400" />
                                       {t('inProgress')}
                                     </span>
                                   )}
@@ -804,7 +824,7 @@ export function DoctorDetailsModal({
 
                       {/* Desktop Table View (>= md) */}
                       <div className="hidden md:block overflow-x-auto rounded-2xl border border-gray-200 dark:border-gray-700">
-                      <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 text-right rtl:text-right ltr:text-left">
+                      <table className="data-table">
                         <thead className="bg-slate-50 dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
                           <tr>
                             <th className="px-4 py-3">{t('certificateType')}</th>
@@ -816,38 +836,38 @@ export function DoctorDetailsModal({
                             <th className="px-4 py-3 text-center">{t('actions')}</th>
                           </tr>
                         </thead>
-                        <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700 text-sm">
+                        <tbody>
                           {doctorDetails?.certificates?.map((cert) => {
                             const summaryText = getCertificateSummary(cert, language);
                             const isObtained = cert.status === 'obtained';
                             return (
-                              <tr key={cert.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/60 transition-colors">
-                                <td className="px-4 py-3.5 font-bold text-gray-900 dark:text-white whitespace-nowrap">
+                              <tr key={cert.id}>
+                                <td className="text-gray-900 dark:text-white">
                                   {cert.certificate_type}
                                 </td>
-                                <td className="px-4 py-3.5 font-bold text-indigo-600 dark:text-indigo-400">
+                                <td>
                                   {cert.certificate_title}
                                 </td>
-                                <td className="px-4 py-3.5 text-gray-800 dark:text-gray-200">
+                                <td>
                                   <div className="font-medium">{cert.university_name}</div>
                                   {cert.university_country && (
                                     <span className="text-xs text-gray-400 font-normal">({cert.university_country})</span>
                                   )}
                                 </td>
-                                <td className="px-4 py-3.5 whitespace-nowrap">
+                                <td>
                                   {isObtained ? (
                                     <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                                      <CheckCircle2 className="w-3.5 h-3.5 mr-1 rtl:mr-0 rtl:ml-1 text-emerald-600 dark:text-emerald-400" />
+                                      <CheckCircle2 className="w-3.5 h-3.5 me-1 text-emerald-600 dark:text-emerald-400" />
                                       {t('obtained')}
                                     </span>
                                   ) : (
                                     <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                                      <Clock className="w-3.5 h-3.5 mr-1 rtl:mr-0 rtl:ml-1 text-blue-600 dark:text-blue-400" />
+                                      <Clock className="w-3.5 h-3.5 me-1 text-blue-600 dark:text-blue-400" />
                                       {t('inProgress')}
                                     </span>
                                   )}
                                 </td>
-                                <td className="px-4 py-3.5 text-gray-700 dark:text-gray-200 whitespace-nowrap font-medium font-mono text-xs">
+                                <td className="font-medium">
                                   {isObtained ? (
                                     formatCertificateDate(cert.obtained_date, cert.date_mode, language)
                                   ) : (
@@ -861,12 +881,12 @@ export function DoctorDetailsModal({
                                     </span>
                                   )}
                                 </td>
-                                <td className="px-4 py-3.5 max-w-sm">
+                                <td className="max-w-sm">
                                   <div className="p-2 bg-slate-100/90 dark:bg-gray-700/80 rounded-xl border border-slate-200 dark:border-gray-600 text-xs font-medium text-slate-800 dark:text-slate-100 shadow-sm leading-relaxed">
                                     "{summaryText}"
                                   </div>
                                 </td>
-                                <td className="px-4 py-3.5 text-center whitespace-nowrap">
+                                <td className="text-center">
                                   <div className="flex items-center justify-center space-x-1.5 rtl:space-x-reverse">
                                     {cert.file_url && (
                                       <a
@@ -924,7 +944,7 @@ export function DoctorDetailsModal({
                           setSelectedPromotion(null);
                           setIsPromotionModalOpen(true);
                         }}
-                        className="px-2.5 sm:px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1 shadow-sm"
+                        className="btn btn-primary btn-sm flex"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>{t('addPromotion')}</span>
@@ -1067,9 +1087,9 @@ export function DoctorDetailsModal({
                         value={newDocTitle}
                         onChange={(e) => setNewDocTitle(e.target.value)}
                         placeholder={language === 'ar' ? 'مسمى الوثيقة (مثل: بطاقة الرقم القومي، كارنيه النقابة)' : 'Document title (e.g. Syndicate ID)'}
-                        className="sm:col-span-2 px-3.5 py-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-xs sm:text-sm text-gray-900 dark:text-white"
+                        className="input text-xs sm:col-span-2 h-8"
                       />
-                      <label className="cursor-pointer px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 sm:gap-2 shadow-sm transition-colors">
+                      <label className="btn btn-primary btn-sm flex justify-center">
                         <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                         <span>{uploadingDoc ? t('uploading') : (language === 'ar' ? 'اختر الملف للرفع' : 'Choose File')}</span>
                         <input
@@ -1092,7 +1112,7 @@ export function DoctorDetailsModal({
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
                       {doctorDetails?.documents?.map((doc) => (
-                        <div key={doc.id} className="p-3.5 sm:p-4 bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl border border-gray-200 dark:border-gray-700 shadow-sm flex flex-col justify-between space-y-3">
+                        <div key={doc.id} className="card p-3.5 sm:p-4 sm:rounded-2xl flex flex-col justify-between space-y-3">
                           <div className="flex items-start justify-between">
                             <div className="flex items-center space-x-2.5 rtl:space-x-reverse min-w-0">
                               <div className="p-2 sm:p-2.5 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 rounded-xl shrink-0">
@@ -1115,7 +1135,7 @@ export function DoctorDetailsModal({
                             href={doc.file_url}
                             target="_blank"
                             rel="noreferrer"
-                            className="w-full py-1.5 sm:py-2 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                            className="btn btn-secondary btn-sm w-full flex justify-center"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
                             <span>{t('viewFile')}</span>

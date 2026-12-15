@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Layers, Calendar, FileText, Loader2 } from 'lucide-react';
+import { X, Layers, Loader2 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import type { DoctorFinancialGrade } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
@@ -136,8 +136,8 @@ export function FinancialGradeModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-      <div className="bg-white dark:bg-gray-800 rounded-xl sm:rounded-2xl shadow-2xl w-full max-w-lg max-h-[92dvh] sm:max-h-[92vh] flex flex-col overflow-hidden border border-gray-100 dark:border-gray-700 animate-in fade-in zoom-in-95 duration-200">
+    <div className="modal-overlay">
+      <div className="card sm:rounded-2xl w-full max-w-lg max-h-[92dvh] sm:max-h-[92vh] flex flex-col overflow-hidden border-gray-100 animate-in fade-in zoom-in-95">
         {/* Header */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-b border-gray-200 dark:border-gray-700 bg-gradient-to-r from-amber-50 to-orange-50 dark:from-gray-800 dark:to-gray-800 shrink-0">
           <div className="flex items-center space-x-2.5 rtl:space-x-reverse">
@@ -166,7 +166,7 @@ export function FinancialGradeModal({
             <select
               value={financialGrade}
               onChange={(e) => setFinancialGrade(e.target.value)}
-              className="w-full px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-amber-500 focus:border-transparent transition-all"
+              className="input text-xs h-8"
             >
               {FINANCIAL_GRADES.map((grade) => (
                 <option key={grade} value={grade}>
@@ -233,7 +233,7 @@ export function FinancialGradeModal({
 
           {/* Notes */}
           <div>
-            <label className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+            <label className="label">
               {t('notes')}
             </label>
             <textarea
@@ -241,7 +241,7 @@ export function FinancialGradeModal({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder={language === 'ar' ? 'ملاحظات حول الدرجة المالية...' : 'Notes...'}
-              className="w-full px-3.5 py-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-xs sm:text-sm focus:ring-2 focus:ring-amber-500"
+              className="input text-xs"
             />
           </div>
 

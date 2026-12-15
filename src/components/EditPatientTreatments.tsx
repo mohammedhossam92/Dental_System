@@ -147,7 +147,7 @@ const EditPatientTreatments: React.FC<EditPatientTreatmentsProps> = ({ patientId
         {toothTreatments.map((tt, idx) => (
           <li key={tt.id || idx} className="py-2 flex flex-col sm:flex-row sm:items-center sm:gap-4">
             <select
-              className="mb-1 sm:mb-0 p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+              className="input mb-1 sm:mb-0"
               value={tt.treatment_id}
               onChange={e => handleFieldChange(idx, 'treatment_id', e.target.value)}
             >
@@ -175,7 +175,7 @@ const EditPatientTreatments: React.FC<EditPatientTreatmentsProps> = ({ patientId
               />
             )}
             <select
-              className="mb-1 sm:mb-0 p-2 border rounded-md dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+              className="input mb-1 sm:mb-0"
               value={tt.tooth_class_id}
               onChange={e => handleFieldChange(idx, 'tooth_class_id', e.target.value)}
             >
@@ -186,7 +186,7 @@ const EditPatientTreatments: React.FC<EditPatientTreatmentsProps> = ({ patientId
             </select>
             <button
               type="button"
-              className="ml-2 px-2 py-1 bg-red-500 text-white rounded hover:bg-red-600"
+              className="btn btn-danger btn-sm"
               onClick={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -199,7 +199,7 @@ const EditPatientTreatments: React.FC<EditPatientTreatmentsProps> = ({ patientId
       </ul>
       <button
         type="button"
-        className="px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700 mr-2"
+        className="btn btn-success"
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -209,7 +209,7 @@ const EditPatientTreatments: React.FC<EditPatientTreatmentsProps> = ({ patientId
       >Add Treatment</button>
       <button
         type="button"
-        className="px-4 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700"
+        className="btn btn-primary"
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
