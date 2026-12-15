@@ -68,9 +68,11 @@ export function Dashboard() {
         // Scope to the clinic when we know it; RLS should do this too, but
         // the UI must not rely on it.
         const scoped = <Q extends { eq: (c: string, v: string) => Q }>(q: Q) => (organizationId ? q.eq('organization_id', organizationId) : q);
+        // patients has no organization_id column in the live database, so it is not filtered by clinic.
+        const UNSCOPED = new Set(['patients']);
         const count = (table: string, build?: (q: any) => any) => {
           let q: any = supabase.from(table).select('id', { count: 'exact', head: true });
-          q = scoped(q);
+          if (!UNSCOPED.has(table)) q = scoped(q);
           if (build) q = build(q);
           return q.then((r: { count: number | null; error: unknown }) => {
             if (r.error) throw r.error;
@@ -107,7 +109,7 @@ export function Dashboard() {
           ],
           recent: [
             tr('Recent patients', 'أحدث المرضى'),
-            (scoped(supabase.from('patients').select('id, name, ticket_number, status, created_at, student:students(name), treatment:treatments(name)') as any)
+            ((supabase.from('patients').select('id, name, ticket_number, status, created_at, student:students(name), treatment:treatments(name)') as any)
               .order('created_at', { ascending: false })
               .limit(6) as PromiseLike<{ data: unknown; error: unknown }>).then((r) => {
               if (r.error) throw r.error;
@@ -128,7 +130,9 @@ export function Dashboard() {
           .map(({ k, r }) => {
             const err = r.reason as { message?: string; code?: string; details?: string; hint?: string };
             console.error(`Dashboard: "${k}" failed to load:`, err);
-            return { part: parts[k][0], message: [err?.message, err?.details, err?.hint, err?.code && `(${err.code})`].filter(Boolean).join(' ') || String(err) };
+            // Count-only requests come back without an error body, so fall back to something readable.
+            const text = [err?.message, err?.details, err?.hint, err?.code && `(${err.code})`].filter(Boolean).join(' ');
+            return { part: parts[k][0], message: text || (typeof err === 'string' ? err : tr('The database rejected this query.', 'رفضت قاعدة البيانات هذا الاستعلام.')) };
           });
 
         setStats({

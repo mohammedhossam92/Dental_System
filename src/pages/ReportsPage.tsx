@@ -143,7 +143,8 @@ export function ReportsPage() {
 
 
       const { data: patientsData, error: patientsError } = await fetchAll<{ treatment_id: string | null }>((from, to) => {
-        let q = scoped(supabase.from('patients').select('treatment_id'));
+        // patients has no organization_id column in the live database, so it is not filtered by clinic.
+        let q = supabase.from('patients').select('treatment_id');
         if (dateRange.start) q = q.gte('created_at', startOfLocalDayISO(dateRange.start));
         if (dateRange.end) q = q.lte('created_at', endOfLocalDayISO(dateRange.end));
         return q.order('created_at').range(from, to);

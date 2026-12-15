@@ -1356,7 +1356,7 @@ export function StudentsPage() {
       let keptWithPatients = 0;
       if (shouldReplace && existingIds.length) {
         const withPatients = await fetchAll<{ student_id: string }>((from, to) =>
-          supabase.from('patients').select('student_id').eq('organization_id', organizationId).not('student_id', 'is', null).range(from, to));
+          supabase.from('patients').select('student_id').not('student_id', 'is', null).range(from, to));
         if (withPatients.error) throw withPatients.error;
         const busy = new Set(withPatients.data.map((p) => p.student_id));
         const removable = existingIds.filter((id) => !busy.has(id));

@@ -273,8 +273,8 @@ export function PatientsPage() {
       ] = await Promise.all([
         // Read every row: Supabase stops at 1,000 per request.
         fetchAll<Patient>((from, to) => {
-          let q = supabase.from('patients').select('*, student:student_id(id, name)');
-          if (organizationId) q = q.eq('organization_id', organizationId);
+          // patients has no organization_id column in the live database, so it is not filtered by clinic here.
+          const q = supabase.from('patients').select('*, student:student_id(id, name)');
           return q.order('created_at', { ascending: false }).order('id').range(from, to);
         }),
         fetchAll<Student>((from, to) => {
